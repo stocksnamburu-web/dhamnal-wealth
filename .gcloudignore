@@ -1,7 +1,0 @@
-.env
-.kite_token
-.venv/
-__pycache__/
-tests/
-*.zip
-.env.cloud.yaml
