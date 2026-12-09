@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+# Shortcut so you never have to think about Python environments.
+#   ./kite login | check | setup | daily | status
+cd "$(dirname "$0")"
+if [ ! -x .venv/bin/python ]; then echo "Run this first:  bash setup.sh"; exit 1; fi
+case "${1:-help}" in
+  login) shift; exec .venv/bin/python login.py "$@" ;;
+  help|-h|--help) exec .venv/bin/python run.py --help ;;
+  *) exec .venv/bin/python run.py "$@" ;;
+esac
