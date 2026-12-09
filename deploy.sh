@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Puts the daily NSE + Kite stock list job in Google Cloud and schedules it.
-# Not approved to run yet: the schedule time below is a placeholder.
+# Schedule: 8:00 AM IST, Monday to Friday.
 # Run in Cloud Shell, inside this folder:  bash deploy.sh
 # Safe to run again after code changes: it updates what already exists.
 set -euo pipefail
@@ -10,7 +10,7 @@ REGION="asia-south1"
 SERVICE="stock-list"
 SA_NAME="stock-list-runner"
 SA="${SA_NAME}@${PROJECT}.iam.gserviceaccount.com"
-SCHEDULE="0 9 * * 1-5"   # 9:00 AM IST, Monday to Friday (Kite refreshes its list around 8:30 AM)
+SCHEDULE="0 8 * * 1-5"   # 8:00 AM IST, Monday to Friday
 
 step() { echo; echo "=== $* ==="; }
 
