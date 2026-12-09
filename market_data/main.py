@@ -1,0 +1,527 @@
+"""
+Kite market data: daily prices and intraday snapshots.
+
+A separate job from the stock list. It only READS the stock list
+(dw_nse_kite_first_download.stocks_nse_kite_base_master, rows with ON_KITE = yes)
+and never changes it.
+
+Dataset dw_kite_market_data, all dates and times IST.
+
+DAILY PRICES (Kite historical API, one candle per day)
+  stocks_daily_price_today   latest trading day only, replaced each run
+  stocks_daily_price_master  append only: a (TRADE_DATE, ISIN_NUMBER) row is added
+                             only if it is not there yet; never updated or deleted
+  Normal run:   fetches the last 10 days for each stock, adds the missing days.
+  Backfill run: for each stock, starts the day after its last stored date
+                (its "bookmark"), or 2020-01-01 if it has none.
+
+INTRADAY SNAPSHOTS (Kite quote API, 4 slots a day: 09:30, 12:00, 14:00, 15:15)
+  stocks_intraday_snapshot_today   today's slots only; cleared when a new day
+                                   starts; running a slot again replaces that slot
+  stocks_intraday_snapshot_master  append only: a (TRADE_DATE, SNAPSHOT_SLOT,
+                                   ISIN_NUMBER) row is added only if not there yet
+
+Both need the day's Kite login token (see login.py).
+
+Test mode: --symbols TCS,RELIANCE,INFY  and, for daily prices, --date 2026-12-08.
+"""
+
+import argparse
+import os
+import time
+import uuid
+from datetime import date, datetime, timedelta
+from zoneinfo import ZoneInfo
+
+import requests
+
+IST = ZoneInfo("Asia/Kolkata")
+KITE_API = "https://api.kite.trade"
+
+PROJECT_ID = os.environ.get("GCP_PROJECT", "damnal-wealth")
+LOCATION = os.environ.get("BQ_LOCATION", "asia-south1")
+DATASET_ID = os.environ.get("DATASET_ID", "dw_kite_market_data")
+STOCK_TABLE = os.environ.get(
+    "STOCK_TABLE", f"{PROJECT_ID}.dw_nse_kite_first_download.stocks_nse_kite_base_master")
+API_KEY_SECRET = os.environ.get("KITE_API_KEY_SECRET", "kite-api-key")
+ACCESS_TOKEN_SECRET = os.environ.get("KITE_ACCESS_TOKEN_SECRET", "kite-access-token")
+
+DAILY_TODAY = f"{PROJECT_ID}.{DATASET_ID}.stocks_daily_price_today"
+DAILY_MASTER = f"{PROJECT_ID}.{DATASET_ID}.stocks_daily_price_master"
+SNAP_TODAY = f"{PROJECT_ID}.{DATASET_ID}.stocks_intraday_snapshot_today"
+SNAP_MASTER = f"{PROJECT_ID}.{DATASET_ID}.stocks_intraday_snapshot_master"
+
+BACKFILL_START = date(2020, 1, 1)
+NORMAL_WINDOW_DAYS = 10
+SLOTS = ("09:30", "12:00", "14:00", "15:15")
+MAX_DAYS_PER_CALL = 1999      # Kite: at most 2000 days of daily candles per call
+HIST_PAUSE = 0.35             # Kite: 3 historical calls a second
+QUOTE_PAUSE = 1.1             # Kite: 1 quote call a second
+QUOTES_PER_CALL = 250
+
+CHANGE_COLUMNS = [
+    ("SYMBOL_CHANGED", "BOOL", "From the stock list: symbol has ever changed"),
+    ("PREVIOUS_SYMBOL", "STRING", "From the stock list"),
+    ("COMPANY_NAME_CHANGED", "BOOL", "From the stock list: name has ever changed"),
+    ("PREVIOUS_COMPANY_NAME", "STRING", "From the stock list"),
+    ("KITE_TOKEN_CHANGED", "BOOL", "From the stock list: Kite token has ever changed"),
+    ("PREVIOUS_KITE_TOKEN", "INT64", "From the stock list"),
+]
+
+DAILY_COLUMNS = [
+    ("TRADE_DATE", "DATE", "Trading day"),
+    ("ISIN_NUMBER", "STRING", "The stock"),
+    ("SYMBOL", "STRING", "NSE symbol when loaded"),
+    ("NAME_OF_COMPANY", "STRING", "Company name when loaded"),
+    ("KITE_INSTRUMENT_TOKEN", "INT64", "Kite token used"),
+    ("OPEN", "FLOAT64", ""), ("HIGH", "FLOAT64", ""), ("LOW", "FLOAT64", ""),
+    ("CLOSE", "FLOAT64", ""), ("VOLUME", "INT64", ""),
+    ("OI", "INT64", "Open interest (empty or 0 for cash stocks)"),
+    *CHANGE_COLUMNS,
+    ("LOAD_TIMESTAMP", "DATETIME", "When this row was loaded, IST"),
+]
+
+DEPTH_COLUMNS = []
+for side in ("BID", "ASK"):
+    for i in range(1, 6):
+        DEPTH_COLUMNS += [(f"{side}_{i}_PRICE", "FLOAT64", ""),
+                          (f"{side}_{i}_QTY", "INT64", ""),
+                          (f"{side}_{i}_ORDERS", "INT64", "")]
+
+SNAP_COLUMNS = [
+    ("TRADE_DATE", "DATE", "Trading day, IST"),
+    ("SNAPSHOT_SLOT", "STRING", "09:30, 12:00, 14:00 or 15:15"),
+    ("SNAPSHOT_TIME", "DATETIME", "When the snapshot was taken, IST"),
+    ("ISIN_NUMBER", "STRING", "The stock"),
+    ("SYMBOL", "STRING", "NSE symbol"),
+    ("NAME_OF_COMPANY", "STRING", "Company name"),
+    ("KITE_INSTRUMENT_TOKEN", "INT64", "Kite token"),
+    ("KITE_TIMESTAMP", "DATETIME", "Kite's time for this quote, IST"),
+    ("LAST_TRADE_TIME", "DATETIME", "Time of the last trade, IST"),
+    ("LAST_PRICE", "FLOAT64", ""), ("LAST_QUANTITY", "INT64", ""),
+    ("DAY_OPEN", "FLOAT64", ""), ("DAY_HIGH", "FLOAT64", ""), ("DAY_LOW", "FLOAT64", ""),
+    ("PREV_CLOSE", "FLOAT64", "Previous day's close"),
+    ("NET_CHANGE", "FLOAT64", ""), ("VOLUME", "INT64", ""), ("AVERAGE_PRICE", "FLOAT64", ""),
+    ("BUY_QUANTITY", "INT64", "Total pending buy quantity"),
+    ("SELL_QUANTITY", "INT64", "Total pending sell quantity"),
+    ("UPPER_CIRCUIT_LIMIT", "FLOAT64", ""), ("LOWER_CIRCUIT_LIMIT", "FLOAT64", ""),
+    ("OI", "INT64", ""), ("OI_DAY_HIGH", "INT64", ""), ("OI_DAY_LOW", "INT64", ""),
+    *DEPTH_COLUMNS,
+    *CHANGE_COLUMNS,
+    ("LOAD_TIMESTAMP", "DATETIME", "When this row was loaded, IST"),
+]
+
+
+class LoginNeeded(RuntimeError):
+    """The day's Kite login has not been done (or has expired)."""
+
+
+# ---------------------------------------------------------------------------
+# Helpers
+# ---------------------------------------------------------------------------
+
+def now_ist():
+    return datetime.now(IST).replace(tzinfo=None, microsecond=0)
+
+
+def as_text(value):
+    if isinstance(value, datetime):
+        return value.isoformat(sep=" ")
+    if isinstance(value, date):
+        return value.isoformat()
+    return value
+
+
+def num(value, cast=float):
+    try:
+        return cast(value) if value is not None and value != "" else None
+    except (TypeError, ValueError):
+        return None
+
+
+def kite_time(text):
+    """Kite times look like '2026-12-09 09:30:01' (already IST) -> datetime."""
+    if not text:
+        return None
+    try:
+        return datetime.fromisoformat(str(text)[:19].replace("T", " "))
+    except ValueError:
+        return None
+
+
+def last_complete_day(now=None):
+    """Today if the market day is over (after 4 PM IST), else yesterday."""
+    now = now or now_ist()
+    return now.date() if now.hour >= 16 else now.date() - timedelta(days=1)
+
+
+def date_chunks(start, end, size=MAX_DAYS_PER_CALL):
+    while start <= end:
+        stop = min(start + timedelta(days=size - 1), end)
+        yield start, stop
+        start = stop + timedelta(days=1)
+
+
+def chunks(items, size):
+    for i in range(0, len(items), size):
+        yield items[i:i + size]
+
+
+# ---------------------------------------------------------------------------
+# Kite
+# ---------------------------------------------------------------------------
+
+def read_secret(name):
+    from google.cloud import secretmanager
+    client = secretmanager.SecretManagerServiceClient()
+    path = f"projects/{PROJECT_ID}/secrets/{name}/versions/latest"
+    return client.access_secret_version(name=path).payload.data.decode().strip()
+
+
+class Kite:
+    def __init__(self, api_key, access_token, session=None):
+        self.http = session or requests.Session()
+        self.http.headers.update({"X-Kite-Version": "3",
+                                  "Authorization": f"token {api_key}:{access_token}"})
+
+    @classmethod
+    def from_secrets(cls):
+        try:
+            return cls(read_secret(API_KEY_SECRET), read_secret(ACCESS_TOKEN_SECRET))
+        except Exception as e:  # noqa: BLE001
+            raise LoginNeeded(f"Kite key or today's login token not found ({type(e).__name__}). "
+                              "Run login.py first.") from e
+
+    def _get(self, path, params, pause):
+        for attempt in range(5):
+            time.sleep(pause)
+            r = self.http.get(f"{KITE_API}{path}", params=params, timeout=30)
+            if r.status_code == 403:
+                raise LoginNeeded("Kite says the login token is not valid. Run login.py again.")
+            if r.status_code in (429, 500, 502, 503, 504):
+                time.sleep(2 ** attempt)
+                continue
+            r.raise_for_status()
+            return r.json()["data"]
+        raise RuntimeError(f"Kite kept failing for {path}")
+
+    def check(self):
+        self._get("/user/profile", None, 0)
+
+    def daily_candles(self, token, start, end):
+        rows = []
+        for a, b in date_chunks(start, end):
+            data = self._get(f"/instruments/historical/{token}/day",
+                             {"from": f"{a} 00:00:00", "to": f"{b} 23:59:59", "oi": 1},
+                             HIST_PAUSE)
+            rows += data.get("candles", [])
+        return rows
+
+    def quotes(self, kite_symbols):
+        out = {}
+        for part in chunks(kite_symbols, QUOTES_PER_CALL):
+            out.update(self._get("/quote", [("i", f"NSE:{s}") for s in part], QUOTE_PAUSE))
+        return out
+
+
+# ---------------------------------------------------------------------------
+# BigQuery
+# ---------------------------------------------------------------------------
+
+def bq():
+    from google.cloud import bigquery
+    return bigquery.Client(project=PROJECT_ID, location=LOCATION)
+
+
+def schema(columns):
+    from google.cloud import bigquery
+    return [bigquery.SchemaField(n, t, description=d) for n, t, d in columns]
+
+
+def ensure_tables(client):
+    """Create the dataset and the 4 tables if missing. Never drops anything."""
+    from google.cloud import bigquery
+    ds = bigquery.Dataset(f"{PROJECT_ID}.{DATASET_ID}")
+    ds.location = LOCATION
+    client.create_dataset(ds, exists_ok=True)
+    for table, cols, desc, part, cluster in (
+        (DAILY_TODAY, DAILY_COLUMNS, "Daily prices: latest trading day only.", None, None),
+        (DAILY_MASTER, DAILY_COLUMNS, "Daily prices: every day, append only.",
+         "TRADE_DATE", ["ISIN_NUMBER"]),
+        (SNAP_TODAY, SNAP_COLUMNS, "Intraday snapshots: today's slots only.", None, None),
+        (SNAP_MASTER, SNAP_COLUMNS, "Intraday snapshots: every slot, append only.",
+         "TRADE_DATE", ["ISIN_NUMBER", "SNAPSHOT_SLOT"]),
+    ):
+        t = bigquery.Table(table, schema=schema(cols))
+        t.description = desc
+        if part:
+            t.time_partitioning = bigquery.TimePartitioning(field=part)
+            t.clustering_fields = cluster
+        client.create_table(t, exists_ok=True)
+
+
+def load(client, rows, table, columns, mode):
+    from google.cloud import bigquery
+    data = [{k: as_text(v) for k, v in r.items()} for r in rows]
+    client.load_table_from_json(data, table, job_config=bigquery.LoadJobConfig(
+        schema=schema(columns), write_disposition=mode)).result()
+
+
+def query(client, sql, **params):
+    from google.cloud import bigquery
+    kinds = {str: "STRING", date: "DATE", int: "INT64"}
+    qp = []
+    for k, v in params.items():
+        if isinstance(v, list):
+            qp.append(bigquery.ArrayQueryParameter(k, "STRING", v))
+        else:
+            qp.append(bigquery.ScalarQueryParameter(k, kinds[type(v)], v))
+    return list(client.query(sql, job_config=bigquery.QueryJobConfig(query_parameters=qp)).result())
+
+
+def append_new_only(client, rows, master, columns, keys):
+    """Add rows to an append-only master, skipping keys already there.
+    Rows go to a short-lived staging table first; the master is only INSERTed into."""
+    if not rows:
+        return 0
+    staging = f"{PROJECT_ID}.{DATASET_ID}._staging_{uuid.uuid4().hex[:12]}"
+    load(client, rows, staging, columns, "WRITE_TRUNCATE")
+    try:
+        cols = ", ".join(n for n, _, _ in columns)
+        match = " AND ".join(f"M.{k} = S.{k}" for k in keys)
+        job = client.query(
+            f"INSERT INTO `{master}` ({cols}) "
+            f"SELECT {cols} FROM `{staging}` S "
+            f"WHERE NOT EXISTS (SELECT 1 FROM `{master}` M WHERE {match}) "
+            f"QUALIFY ROW_NUMBER() OVER (PARTITION BY {', '.join('S.' + k for k in keys)}) = 1")
+        job.result()
+        return job.num_dml_affected_rows or 0
+    finally:
+        client.delete_table(staging, not_found_ok=True)
+
+
+def load_stocks(client, symbols=None):
+    """Stocks to fetch: the stock list rows with ON_KITE = yes."""
+    sql = (f"SELECT ISIN_NUMBER, SYMBOL, NAME_OF_COMPANY, KITE_TRADINGSYMBOL, "
+           f"KITE_INSTRUMENT_TOKEN, {', '.join(n for n, _, _ in CHANGE_COLUMNS)} "
+           f"FROM `{STOCK_TABLE}` WHERE ON_KITE AND KITE_INSTRUMENT_TOKEN IS NOT NULL")
+    if symbols:
+        return [dict(r.items()) for r in query(client, sql + " AND SYMBOL IN UNNEST(@s)", s=symbols)]
+    return [dict(r.items()) for r in query(client, sql)]
+
+
+def change_fields(stock):
+    return {n: stock.get(n) for n, _, _ in CHANGE_COLUMNS}
+
+
+# ---------------------------------------------------------------------------
+# Daily prices
+# ---------------------------------------------------------------------------
+
+def candle_rows(stock, candles, load_ts):
+    rows = []
+    for c in candles:
+        rows.append({
+            "TRADE_DATE": kite_time(c[0]).date(),
+            "ISIN_NUMBER": stock["ISIN_NUMBER"],
+            "SYMBOL": stock["SYMBOL"],
+            "NAME_OF_COMPANY": stock["NAME_OF_COMPANY"],
+            "KITE_INSTRUMENT_TOKEN": stock["KITE_INSTRUMENT_TOKEN"],
+            "OPEN": num(c[1]), "HIGH": num(c[2]), "LOW": num(c[3]), "CLOSE": num(c[4]),
+            "VOLUME": num(c[5], int),
+            "OI": num(c[6], int) if len(c) > 6 else None,
+            **change_fields(stock),
+            "LOAD_TIMESTAMP": load_ts,
+        })
+    return rows
+
+
+def fetch_window(end_day, bookmark, backfill):
+    """Which days to ask Kite for, for one stock."""
+    if backfill:
+        start = bookmark + timedelta(days=1) if bookmark else BACKFILL_START
+    else:
+        start = end_day - timedelta(days=NORMAL_WINDOW_DAYS)
+    return (start, end_day) if start <= end_day else None
+
+
+def bookmarks(client):
+    return {r["ISIN_NUMBER"]: r["LAST_DATE"] for r in query(
+        client, f"SELECT ISIN_NUMBER, MAX(TRADE_DATE) AS LAST_DATE FROM `{DAILY_MASTER}` "
+                f"GROUP BY ISIN_NUMBER")}
+
+
+def run_daily(end_day=None, symbols=None, backfill=False, kite=None, client=None):
+    end_day = end_day or last_complete_day()
+    client = client or bq()
+    kite = kite or Kite.from_secrets()
+    kite.check()
+    ensure_tables(client)
+    stocks = load_stocks(client, symbols)
+    marks = bookmarks(client) if backfill else {}
+    print(f"Daily prices up to {end_day}: {len(stocks)} stocks, backfill={backfill}")
+
+    load_ts, rows, failed, added = now_ist(), [], [], 0
+    for i, s in enumerate(stocks, 1):
+        window = fetch_window(end_day, marks.get(s["ISIN_NUMBER"]), backfill)
+        try:
+            if window is not None:  # None = already up to date
+                candles = kite.daily_candles(s["KITE_INSTRUMENT_TOKEN"], *window)
+                rows += candle_rows(s, candles, load_ts)
+        except LoginNeeded:
+            raise
+        except Exception as e:  # noqa: BLE001 - one stock failing doesn't stop the rest
+            failed.append(s["SYMBOL"])
+            print(f"  {s['SYMBOL']}: failed ({e})")
+        if i % 100 == 0 or i == len(stocks):  # save as we go, so a stop loses little
+            added += append_new_only(client, rows, DAILY_MASTER, DAILY_COLUMNS,
+                                     ["TRADE_DATE", "ISIN_NUMBER"])
+            print(f"  {i}/{len(stocks)} stocks done, {added} new rows in the master")
+            rows = []
+
+    refresh_daily_today(client)
+    msg = f"Daily prices: {added} new rows added to the master. Failed stocks: {len(failed)}."
+    print(msg)
+    return msg
+
+
+def refresh_daily_today(client):
+    """Today table = the master's latest trading day, rebuilt from the master."""
+    cols = ", ".join(n for n, _, _ in DAILY_COLUMNS)
+    client.query(
+        f"CREATE OR REPLACE TABLE `{DAILY_TODAY}` AS SELECT {cols} FROM `{DAILY_MASTER}` "
+        f"WHERE TRADE_DATE = (SELECT MAX(TRADE_DATE) FROM `{DAILY_MASTER}`)").result()
+
+
+# ---------------------------------------------------------------------------
+# Intraday snapshots
+# ---------------------------------------------------------------------------
+
+def depth_fields(depth):
+    out = {}
+    for side, key in (("BID", "buy"), ("ASK", "sell")):
+        levels = (depth or {}).get(key) or []
+        for i in range(5):
+            lv = levels[i] if i < len(levels) else {}
+            out[f"{side}_{i + 1}_PRICE"] = num(lv.get("price"))
+            out[f"{side}_{i + 1}_QTY"] = num(lv.get("quantity"), int)
+            out[f"{side}_{i + 1}_ORDERS"] = num(lv.get("orders"), int)
+    return out
+
+
+def snapshot_rows(stocks, quotes, trade_date, slot, snap_ts):
+    rows = []
+    for s in stocks:
+        q = quotes.get(f"NSE:{s['KITE_TRADINGSYMBOL']}")
+        if not q:
+            continue
+        ohlc = q.get("ohlc") or {}
+        rows.append({
+            "TRADE_DATE": trade_date, "SNAPSHOT_SLOT": slot, "SNAPSHOT_TIME": snap_ts,
+            "ISIN_NUMBER": s["ISIN_NUMBER"], "SYMBOL": s["SYMBOL"],
+            "NAME_OF_COMPANY": s["NAME_OF_COMPANY"],
+            "KITE_INSTRUMENT_TOKEN": s["KITE_INSTRUMENT_TOKEN"],
+            "KITE_TIMESTAMP": kite_time(q.get("timestamp")),
+            "LAST_TRADE_TIME": kite_time(q.get("last_trade_time")),
+            "LAST_PRICE": num(q.get("last_price")),
+            "LAST_QUANTITY": num(q.get("last_quantity"), int),
+            "DAY_OPEN": num(ohlc.get("open")), "DAY_HIGH": num(ohlc.get("high")),
+            "DAY_LOW": num(ohlc.get("low")), "PREV_CLOSE": num(ohlc.get("close")),
+            "NET_CHANGE": num(q.get("net_change")),
+            "VOLUME": num(q.get("volume"), int),
+            "AVERAGE_PRICE": num(q.get("average_price")),
+            "BUY_QUANTITY": num(q.get("buy_quantity"), int),
+            "SELL_QUANTITY": num(q.get("sell_quantity"), int),
+            "UPPER_CIRCUIT_LIMIT": num(q.get("upper_circuit_limit")),
+            "LOWER_CIRCUIT_LIMIT": num(q.get("lower_circuit_limit")),
+            "OI": num(q.get("oi"), int), "OI_DAY_HIGH": num(q.get("oi_day_high"), int),
+            "OI_DAY_LOW": num(q.get("oi_day_low"), int),
+            **depth_fields(q.get("depth")),
+            **change_fields(s),
+            "LOAD_TIMESTAMP": snap_ts,
+        })
+    return rows
+
+
+def run_snapshot(slot, symbols=None, kite=None, client=None):
+    if slot not in SLOTS:
+        raise ValueError(f"Slot must be one of {SLOTS}")
+    client = client or bq()
+    kite = kite or Kite.from_secrets()
+    kite.check()
+    ensure_tables(client)
+    stocks = load_stocks(client, symbols)
+    snap_ts = now_ist()
+    trade_date = snap_ts.date()
+
+    quotes = kite.quotes([s["KITE_TRADINGSYMBOL"] for s in stocks])
+    rows = snapshot_rows(stocks, quotes, trade_date, slot, snap_ts)
+
+    # Today table: clear other days and this slot, then add this slot
+    query(client, f"DELETE FROM `{SNAP_TODAY}` WHERE TRADE_DATE != @d OR SNAPSHOT_SLOT = @slot",
+          d=trade_date, slot=slot)
+    if rows:
+        load(client, rows, SNAP_TODAY, SNAP_COLUMNS, "WRITE_APPEND")
+    added = append_new_only(client, rows, SNAP_MASTER, SNAP_COLUMNS,
+                            ["TRADE_DATE", "SNAPSHOT_SLOT", "ISIN_NUMBER"])
+    msg = (f"Snapshot {slot} on {trade_date}: {len(rows)} of {len(stocks)} stocks quoted, "
+           f"{added} new rows in the master.")
+    print(msg)
+    return msg
+
+
+# ---------------------------------------------------------------------------
+# Entry points: web (for Cloud Scheduler) and command line (for tests)
+# ---------------------------------------------------------------------------
+
+def make_app():
+    from flask import Flask, request
+    app = Flask(__name__)
+
+    def symbols_arg():
+        s = request.args.get("symbols")
+        return [x.strip().upper() for x in s.split(",")] if s else None
+
+    @app.route("/daily", methods=["GET", "POST"])
+    def daily():
+        try:
+            d = request.args.get("date")
+            return run_daily(date.fromisoformat(d) if d else None, symbols_arg(),
+                             request.args.get("backfill") == "yes"), 200
+        except Exception as e:  # noqa: BLE001
+            print(f"ERROR: {e}")
+            return f"Daily prices failed: {e}", 500
+
+    @app.route("/snapshot", methods=["GET", "POST"])
+    def snapshot():
+        try:
+            return run_snapshot(request.args.get("slot", ""), symbols_arg()), 200
+        except Exception as e:  # noqa: BLE001
+            print(f"ERROR: {e}")
+            return f"Snapshot failed: {e}", 500
+
+    return app
+
+
+def main(argv=None):
+    p = argparse.ArgumentParser(description="Kite market data")
+    sub = p.add_subparsers(dest="cmd", required=True)
+    d = sub.add_parser("daily", help="daily prices")
+    d.add_argument("--date", help="last day to fetch, e.g. 2026-12-08 (default: last complete day)")
+    d.add_argument("--symbols", help="test with a few stocks, e.g. TCS,RELIANCE,INFY")
+    d.add_argument("--backfill", action="store_true", help="fill history from 2020-01-01")
+    s = sub.add_parser("snapshot", help="intraday snapshot")
+    s.add_argument("--slot", required=True, choices=SLOTS)
+    s.add_argument("--symbols")
+    a = p.parse_args(argv)
+    syms = [x.strip().upper() for x in a.symbols.split(",")] if a.symbols else None
+    if a.cmd == "daily":
+        run_daily(date.fromisoformat(a.date) if a.date else None, syms, a.backfill)
+    else:
+        run_snapshot(a.slot, syms)
+
+
+app = make_app()
+
+if __name__ == "__main__":
+    main()

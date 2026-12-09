@@ -36,3 +36,22 @@ Your existing tables in `damnal_wealth_live` are not touched.
 - `stock_master/main.py`: the whole job, step by step, with comments
 - `tests/`: checks on sample data (`python -m pytest -q`)
 - `deploy.sh`: puts it in Google Cloud and schedules it (only after approval)
+
+## Piece 2: Kite market data (separate job, not deployed)
+
+Code: `market_data/` (its own `main.py`; does not touch piece 1). It only reads
+`stocks_nse_kite_base_master` (rows with ON_KITE = yes). Dataset **`dw_kite_market_data`**, all IST.
+
+| Table | Kept how |
+|---|---|
+| `stocks_daily_price_today` | Latest trading day only, rebuilt each run |
+| `stocks_daily_price_master` | Append only. A (TRADE_DATE, ISIN_NUMBER) row is added only if not there; never updated or deleted |
+| `stocks_intraday_snapshot_today` | Today's slots only (09:30, 12:00, 14:00, 15:15); cleared on a new day; re-running a slot replaces it |
+| `stocks_intraday_snapshot_master` | Append only. A (TRADE_DATE, SNAPSHOT_SLOT, ISIN_NUMBER) row is added only if not there |
+
+- Daily prices: normal run fetches the last 10 days and adds missing days. Backfill run (only when approved)
+  starts each stock the day after its last stored date, or 2020-01-01.
+- Test mode: `python market_data/main.py daily --symbols TCS,RELIANCE,INFY --date 2026-12-08`
+  and `python market_data/main.py snapshot --slot 09:30 --symbols TCS,RELIANCE,INFY`.
+- Both need the day's Kite login: `python market_data/login.py` (secrets `kite-api-key`, `kite-api-secret`;
+  saves `kite-access-token`).
