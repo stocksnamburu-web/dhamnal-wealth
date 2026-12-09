@@ -55,3 +55,18 @@ Code: `market_data/` (its own `main.py`; does not touch piece 1). It only reads
   and `python market_data/main.py snapshot --slot 09:30 --symbols TCS,RELIANCE,INFY`.
 - Both need the day's Kite login: `python market_data/login.py` (secrets `kite-api-key`, `kite-api-secret`;
   saves `kite-access-token`).
+
+## Piece 3: phone login page for Kite (separate service, not deployed)
+
+Code: `kite_login/`. A small web page to bookmark on your phone. Each trading morning: open it, tap
+**Log in with Zerodha**, sign in on Zerodha's page, and it shows **Logged in for today**. The day's Kite
+access token is saved in Secret Manager (`kite-access-token`) for the market data jobs.
+
+- Your password and app code stay with Zerodha; nothing here stores them.
+- The token is never shown on screen or in logs.
+- Only your Zerodha client ID (`ALLOWED_USER_ID`) is accepted; any other account's login is refused.
+- `market_data/login.py` stays as a Cloud Shell backup.
+
+One-time setup (after approval): secrets `kite-api-key` and `kite-api-secret`; deploy `kite_login/` as a
+public Cloud Run service with `ALLOWED_USER_ID` set; put `https://<service address>/callback` as the
+Redirect URL in the Kite developer console.

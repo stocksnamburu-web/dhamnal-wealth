@@ -1,5 +1,6 @@
 """
-Daily Kite login. Run once each trading morning in Cloud Shell:
+Backup daily Kite login, for when the phone login page (kite_login/) is not
+available. Run in Cloud Shell:
 
     python3 login.py
 
