@@ -15,7 +15,7 @@ JOB_ARGS=(--source . --region "${REGION}" --service-account "${SA}"
   --command python --args main.py,daily,--backfill
   --task-timeout 6h --max-retries 0 --memory 2Gi --cpu 1
   --set-env-vars "GCP_PROJECT=${PROJECT},BQ_LOCATION=${REGION}")
-gcloud run jobs deploy "${JOB}" "${JOB_ARGS[@]}" --clear-base-image 2>/dev/null || \
+gcloud run jobs deploy "${JOB}" "${JOB_ARGS[@]}" --clear-base-image || \
   gcloud run jobs deploy "${JOB}" "${JOB_ARGS[@]}"
 
 echo "=== 2/2 Starting it. It runs in Google Cloud; you can close this window. ==="
