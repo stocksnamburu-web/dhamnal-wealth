@@ -71,7 +71,8 @@ def test_run_daily_test_mode_flow():
     with mock.patch.object(md, "load_stocks", return_value=[STOCK]) as ls, \
          mock.patch.object(md, "append_new_only", return_value=1) as ap, \
          mock.patch.object(md, "refresh_daily_today") as rt, \
-         mock.patch.object(md, "ensure_tables"):
+         mock.patch.object(md, "ensure_tables"), \
+         mock.patch.object(md, "stored_closes", return_value={}):
         msg = md.run_daily(date(2026, 12, 8), ["TCS"], kite=kite, client=client)
     ls.assert_called_once_with(client, ["TCS"])
     assert kite.daily_candles.call_args[0] == (2953217, date(2026, 11, 28), date(2026, 12, 8))
@@ -89,3 +90,46 @@ def test_login_helpers():
     assert login.request_token_from("https://x.example/cb?action=login&request_token=abc123&status=success") == "abc123"
     assert login.request_token_from("abc123") == "abc123"
     assert len(login.checksum("k", "r", "s")) == 64
+
+
+def test_holidays_and_weekends():
+    hol = md.load_holidays()
+    assert date(2026, 12, 25) in hol
+    assert md.is_trading_day(date(2026, 12, 24), hol)
+    assert not md.is_trading_day(date(2026, 12, 25), hol)      # Christmas
+    assert not md.is_trading_day(date(2026, 12, 26), hol)      # Saturday
+
+
+def test_find_adjustment_spots_a_split():
+    rows = [{"TRADE_DATE": date(2026, 12, d), "CLOSE": c} for d, c in ((7, 500.0), (8, 505.0))]
+    assert md.find_adjustment(rows, {date(2026, 12, 7): 500.2}) is None       # tiny difference
+    assert md.find_adjustment(rows, {date(2026, 12, 7): 1000.0}) == (date(2026, 12, 7), 1000.0, 500.0)
+    assert md.find_adjustment(rows, {}) is None                               # nothing stored yet
+
+
+def test_daily_reloads_adjusted_history_after_a_split():
+    kite = mock.MagicMock()
+    kite.daily_candles.return_value = [["2026-12-07T00:00:00+0530", 1, 2, 0.5, 500, 10]]
+    with mock.patch.object(md, "load_stocks", return_value=[STOCK]), \
+         mock.patch.object(md, "append_new_only", return_value=0), \
+         mock.patch.object(md, "refresh_daily_today"), mock.patch.object(md, "ensure_tables"), \
+         mock.patch.object(md, "stored_closes", return_value={STOCK["ISIN_NUMBER"]: {date(2026, 12, 7): 1000.0}}), \
+         mock.patch.object(md, "replace_stock_adjusted") as rep, mock.patch.object(md, "load") as ld:
+        msg = md.run_daily(date(2026, 12, 8), ["TCS"], kite=kite, client=mock.MagicMock())
+    assert "Splits/bonuses found: 1" in msg
+    assert kite.daily_candles.call_args[0] == (2953217, date(2020, 1, 1), date(2026, 12, 8))
+    assert rep.call_args[0][1] == STOCK["ISIN_NUMBER"]
+    event = ld.call_args[0][1][0]
+    assert event["DETECTED_RATIO"] == 2.0 and ld.call_args[0][2] == md.CA_LOG
+
+
+def test_snapshot_skips_holidays_and_closed_market():
+    with mock.patch.object(md, "now_ist", return_value=datetime(2026, 12, 25, 9, 30)):
+        assert "not an NSE trading day" in md.run_snapshot("09:30", kite=mock.MagicMock(), client=mock.MagicMock())
+    kite = mock.MagicMock()
+    kite.quotes.return_value = {"NSE:TCS": {"last_trade_time": "2026-12-23 15:29:59", "last_price": 1}}
+    with mock.patch.object(md, "now_ist", return_value=datetime(2026, 12, 24, 9, 30)), \
+         mock.patch.object(md, "load_stocks", return_value=[STOCK]), mock.patch.object(md, "ensure_tables"), \
+         mock.patch.object(md, "query") as q, mock.patch.object(md, "append_new_only") as ap:
+        msg = md.run_snapshot("09:30", kite=kite, client=mock.MagicMock())
+    assert "market looks closed" in msg and not q.called and not ap.called

@@ -51,6 +51,14 @@ Code: `market_data/` (its own `main.py`; does not touch piece 1). It only reads
 
 - Daily prices: normal run fetches the last 10 days and adds missing days. Backfill run (only when approved)
   starts each stock the day after its last stored date, or 2020-01-01.
+- Splits and bonuses, handled like Zerodha (adjusted for splits and bonuses, not dividends):
+  `stocks_daily_price_adjusted` (same columns) always matches Kite's adjusted history, and
+  `stocks_corporate_action_log` records each split/bonus found. The master is never changed.
+  New days go to both. If Kite's last 10 days for a stock differ from the adjusted table by more
+  than 1%, that stock's full history is pulled again into the adjusted table only.
+- Holidays: nothing runs on weekends or NSE trading holidays (`market_data/nse_holidays.csv`,
+  from NSE's yearly circular; add the next year when NSE publishes it, usually in December).
+  Snapshots also skip saving if most stocks haven't traded that day.
 - Test mode: `python market_data/main.py daily --symbols TCS,RELIANCE,INFY --date 2026-12-08`
   and `python market_data/main.py snapshot --slot 09:30 --symbols TCS,RELIANCE,INFY`.
 - Both need the day's Kite login: `python market_data/login.py` (secrets `kite-api-key`, `kite-api-secret`;
