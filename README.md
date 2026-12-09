@@ -4,40 +4,35 @@ Dhamnal Wealth stock research platform. Built one approved piece at a time.
 
 ## Piece 1: daily stock list (NSE + Kite)
 
-Every weekday at 9:00 AM India time, the service `stock-list`:
+Code: `stock_master/main.py`. Not deployed yet.
 
-1. Downloads NSE's equity list (`EQUITY_L.csv`) and keeps one row per ISIN, exactly as your old code did.
-2. Downloads Kite's NSE instrument list. This is where each stock's **instrument token** comes from, fetched
-   automatically every run. It does **not** need your daily Kite login.
-3. Matches the two: NSE symbol = Kite trading symbol (EQ series: same symbol; other series: `SYMBOL-SERIES`, e.g. `ABC-BE`).
-4. Saves to BigQuery dataset **`dw_master`** (Mumbai region):
+Each run:
 
-| Table | What it holds |
-|---|---|
-| `stocks_daily_base` | Only the latest run. Replaced each run |
-| `stocks_daily_log` | Every run, added on. Never deleted |
+1. Downloads NSE's equity list (`EQUITY_L.csv`), one row per ISIN, same rules as the existing `nse_data_download` code.
+2. Downloads Kite's NSE instrument list. Each stock's **instrument token** comes from here, automatically.
+   The Kite API key is read from Secret Manager (`kite-api-key`).
+3. Matches them: NSE symbol = Kite trading symbol (EQ: same symbol; other series: `SYMBOL-SERIES`, e.g. `ABC-BE`).
+4. Writes three tables in project `damnal-wealth`, dataset **`dw_nse_kite_first_download`** (Mumbai).
+   Tables are created if missing and never dropped. All dates and times are IST.
 
-Both tables have the same columns. The log has one more: `LOG_SYNC_TIMESTAMP`.
+| Table | Kept how | Columns |
+|---|---|---|
+| `stocks_nse_kite_download_master` | Latest download only (replaced each run) | DOWNLOAD_DATE, DOWNLOAD_TIMESTAMP, ISIN_NUMBER, SYMBOL, NAME_OF_COMPANY, SERIES, DATE_OF_LISTING, PAID_UP_VALUE, MARKET_LOT, FACE_VALUE, SOURCE (BOTH / NSE_ONLY / KITE_ONLY), KITE_TRADINGSYMBOL, KITE_INSTRUMENT_TOKEN, KITE_EXCHANGE_TOKEN, KITE_NAME, KITE_TICK_SIZE, KITE_LOT_SIZE |
+| `stocks_nse_kite_download_log` | Every download appended | Same as above + LOG_SYNC_DATE, LOG_SYNC_TIMESTAMP |
+| `stocks_nse_kite_base_master` | One row per ISIN, forever | ISIN_NUMBER, SYMBOL, NAME_OF_COMPANY, SERIES, DATE_OF_LISTING, PAID_UP_VALUE, MARKET_LOT, FACE_VALUE, SYMBOL_CHANGED, SYMBOL_CHANGE_DATE, PREVIOUS_SYMBOL, COMPANY_NAME_CHANGED, COMPANY_NAME_CHANGE_DATE, PREVIOUS_COMPANY_NAME, KITE_TRADINGSYMBOL, KITE_INSTRUMENT_TOKEN, KITE_TOKEN_CHANGED, KITE_TOKEN_CHANGE_DATE, PREVIOUS_KITE_TOKEN, ON_KITE, LAST_SYNC_DATE, LAST_SYNC_TIMESTAMP |
 
-- `RUN_DATE`, `RUN_NUMBER`, `RUN_TIMESTAMP`: all IST. A second run on the same day is run 2, and so on.
-- `SOURCE`: `BOTH`, `NSE_ONLY` (NSE lists it, Kite doesn't), or `KITE_ONLY` (Kite lists it, NSE's equity list doesn't, e.g. ETFs).
-- NSE columns: `ISIN_NUMBER`, `SYMBOL`, `NAME_OF_COMPANY`, `SERIES`, `DATE_OF_LISTING`, `PAID_UP_VALUE`, `MARKET_LOT`, `FACE_VALUE`.
-- Kite columns: `KITE_TRADINGSYMBOL`, `KITE_INSTRUMENT_TOKEN`, `KITE_EXCHANGE_TOKEN`, `KITE_NAME`, `KITE_TICK_SIZE`, `KITE_LOT_SIZE`.
+Base master rules (same as `damnal_api_base_master`, plus the Kite token):
+
+- New ISIN = new row. Kite-only rows (no ISIN) are not added.
+- Symbol, company name or Kite token changed on the same ISIN: changed flag = yes, change date, previous value.
+  Flags never reset.
+- An ISIN missing from today's NSE file is kept as it was (its LAST_SYNC_DATE stops moving).
+- A stock on NSE but not on Kite today: ON_KITE = no, last known Kite token kept.
 
 Your existing tables in `damnal_wealth_live` are not touched.
-
-## Putting it in Google Cloud (once, in Cloud Shell)
-
-```bash
-gh auth login                                   # only the first time: sign in to GitHub
-gh repo clone stocksnamburu-web/dhamnal-wealth  # only the first time
-cd ~/dhamnal-wealth && git pull                 # get the latest code
-bash deploy.sh                                  # build, deploy and schedule
-gcloud scheduler jobs run stock-list-daily --location asia-south1   # run once now
-```
 
 ## Files
 
 - `stock_master/main.py`: the whole job, step by step, with comments
 - `tests/`: checks on sample data (`python -m pytest -q`)
-- `deploy.sh`: puts it in Google Cloud and schedules it
+- `deploy.sh`: puts it in Google Cloud and schedules it (only after approval)

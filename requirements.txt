@@ -2,3 +2,4 @@ Flask>=3.1,<4
 requests>=2.32,<3
 gunicorn>=23,<28
 google-cloud-bigquery>=3.38,<4
+google-cloud-secret-manager>=2.24,<3
