@@ -27,9 +27,12 @@ gcloud projects add-iam-policy-binding "${PROJECT}" \
   --role roles/run.builder --condition=None >/dev/null
 
 echo "=== 2/3 Building and deploying (3 to 5 minutes) ==="
-gcloud run deploy "${SERVICE}" --source . --region "${REGION}" --service-account "${SA}" \
-  --no-allow-unauthenticated --max-instances 1 --memory 2Gi --cpu 1 --timeout 3600 \
-  --set-env-vars "GCP_PROJECT=${PROJECT},BQ_LOCATION=${REGION}"
+DEPLOY_ARGS=(--source . --region "${REGION}" --service-account "${SA}"
+  --no-allow-unauthenticated --max-instances 1 --memory 2Gi --cpu 1 --timeout 3600
+  --set-env-vars "GCP_PROJECT=${PROJECT},BQ_LOCATION=${REGION}")
+# Built from the Dockerfile; --clear-base-image drops the earlier buildpack setting.
+gcloud run deploy "${SERVICE}" "${DEPLOY_ARGS[@]}" --clear-base-image || \
+  gcloud run deploy "${SERVICE}" "${DEPLOY_ARGS[@]}"
 gcloud run services add-iam-policy-binding "${SERVICE}" --region "${REGION}" \
   --member "serviceAccount:${SA}" --role roles/run.invoker >/dev/null
 
