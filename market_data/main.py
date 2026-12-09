@@ -391,12 +391,12 @@ def candle_rows(stock, candles, load_ts):
     return rows
 
 
-def fetch_window(end_day, bookmark, backfill):
-    """Which days to ask Kite for, for one stock."""
+def fetch_window(end_day, bookmark, backfill, days=NORMAL_WINDOW_DAYS):
+    """Which days to ask Kite for, for one stock (days=0: only end_day)."""
     if backfill:
         start = bookmark + timedelta(days=1) if bookmark else BACKFILL_START
     else:
-        start = end_day - timedelta(days=NORMAL_WINDOW_DAYS)
+        start = end_day - timedelta(days=days)
     return (start, end_day) if start <= end_day else None
 
 
@@ -468,7 +468,8 @@ def reload_adjusted(client, kite, stock, change, end_day, load_ts):
           f"{len(rows)} days reloaded into the adjusted table")
 
 
-def run_daily(end_day=None, symbols=None, backfill=False, kite=None, client=None):
+def run_daily(end_day=None, symbols=None, backfill=False, kite=None, client=None,
+              days=NORMAL_WINDOW_DAYS):
     today = now_ist().date()
     if end_day is None and not backfill and not is_trading_day(today):
         msg = f"Daily prices: {today} is not an NSE trading day. Nothing to do."
@@ -483,12 +484,12 @@ def run_daily(end_day=None, symbols=None, backfill=False, kite=None, client=None
     marks = bookmarks(client) if backfill else {}
     print(f"Daily prices up to {end_day}: {len(stocks)} stocks, backfill={backfill}")
     old = {} if backfill else stored_closes(
-        client, end_day - timedelta(days=NORMAL_WINDOW_DAYS),
+        client, end_day - timedelta(days=days),
         [s["ISIN_NUMBER"] for s in stocks] if symbols else None)
 
     load_ts, rows, failed, added, reloads = now_ist(), [], [], 0, []
     for i, s in enumerate(stocks, 1):
-        window = fetch_window(end_day, marks.get(s["ISIN_NUMBER"]), backfill)
+        window = fetch_window(end_day, marks.get(s["ISIN_NUMBER"]), backfill, days)
         try:
             if window is not None:  # None = already up to date
                 got = candle_rows(s, kite.daily_candles(s["KITE_INSTRUMENT_TOKEN"], *window), load_ts)
@@ -633,8 +634,9 @@ def make_app():
     def daily():
         try:
             d = request.args.get("date")
+            days = int(request.args.get("days", NORMAL_WINDOW_DAYS))
             return run_daily(date.fromisoformat(d) if d else None, symbols_arg(),
-                             request.args.get("backfill") == "yes"), 200
+                             request.args.get("backfill") == "yes", days=days), 200
         except Exception as e:  # noqa: BLE001
             print(f"ERROR: {e}")
             return f"Daily prices failed: {e}", 500
@@ -657,13 +659,15 @@ def main(argv=None):
     d.add_argument("--date", help="last day to fetch, e.g. 2026-12-08 (default: last complete day)")
     d.add_argument("--symbols", help="test with a few stocks, e.g. TCS,RELIANCE,INFY")
     d.add_argument("--backfill", action="store_true", help="fill history from 2020-01-01")
+    d.add_argument("--days", type=int, default=NORMAL_WINDOW_DAYS,
+                   help="how many days back to re-check (0 = only the last day)")
     s = sub.add_parser("snapshot", help="intraday snapshot")
     s.add_argument("--slot", required=True, choices=SLOTS)
     s.add_argument("--symbols")
     a = p.parse_args(argv)
     syms = [x.strip().upper() for x in a.symbols.split(",")] if a.symbols else None
     if a.cmd == "daily":
-        run_daily(date.fromisoformat(a.date) if a.date else None, syms, a.backfill)
+        run_daily(date.fromisoformat(a.date) if a.date else None, syms, a.backfill, days=a.days)
     else:
         run_snapshot(a.slot, syms)
 

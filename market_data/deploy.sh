@@ -37,4 +37,4 @@ URL="$(gcloud run services describe "${SERVICE}" --region "${REGION}" --format='
 echo
 echo "=== 3/3 Done. Service: ${URL} ==="
 echo "Test with 3 stocks for one day:"
-echo "  curl -sS -H \"Authorization: Bearer \$(gcloud auth print-identity-token)\" \"${URL}/daily?symbols=TCS,RELIANCE,INFY\""
+echo "  curl -sS -H \"Authorization: Bearer \$(gcloud auth print-identity-token)\" \"${URL}/daily?symbols=TCS,RELIANCE,INFY&days=0\""
