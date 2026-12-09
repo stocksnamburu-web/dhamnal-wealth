@@ -78,3 +78,17 @@ access token is saved in Secret Manager (`kite-access-token`) for the market dat
 One-time setup (after approval): secrets `kite-api-key` and `kite-api-secret`; deploy `kite_login/` as a
 public Cloud Run service with `ALLOWED_USER_ID` set; put `https://<service address>/callback` as the
 Redirect URL in the Kite developer console.
+
+## Piece 4: NSE delivery data (separate job, built, not deployed)
+
+Code: `nse_delivery/` (own `main.py`). Source: NSE's daily `sec_bhavdata_full_DDMMYYYY.csv` from NSE's archives.
+Dataset `dw_kite_market_data`, IST. Reads the stock list base master only, for the ISIN.
+
+| Table / view | Kept how |
+|---|---|
+| `stocks_daily_delivery_today` | Latest trading day only |
+| `stocks_daily_delivery_master` | From 2020-01-01, append only by (TRADE_DATE, SYMBOL, SERIES) |
+| `stocks_daily_full` (view) | Adjusted Kite prices + TTL_TRD_QNTY, TURNOVER_LACS, NO_OF_TRADES, DELIV_QTY, DELIV_PER, one row per stock per day |
+
+Weekdays 8 PM IST with a 9 PM retry (in `deploy.sh`, not yet run). Backfill (`?backfill=yes` or `--backfill`)
+goes slowly from 2020-01-01, skips days already stored and carries on if run again.
