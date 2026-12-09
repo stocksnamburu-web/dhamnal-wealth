@@ -133,3 +133,15 @@ def test_snapshot_skips_holidays_and_closed_market():
          mock.patch.object(md, "query") as q, mock.patch.object(md, "append_new_only") as ap:
         msg = md.run_snapshot("09:30", kite=kite, client=mock.MagicMock())
     assert "market looks closed" in msg and not q.called and not ap.called
+
+
+def test_backfill_bookmark_after_a_one_day_test_fetches_full_history():
+    s = {**STOCK, "DATE_OF_LISTING": date(2004, 8, 25)}
+    only_today = {STOCK["ISIN_NUMBER"]: (date(2026, 12, 9), date(2026, 12, 9))}
+    assert md.backfill_bookmark(s, only_today) is None                      # full history needed
+    done = {STOCK["ISIN_NUMBER"]: (date(2020, 1, 1), date(2026, 12, 9))}
+    assert md.backfill_bookmark(s, done) == date(2026, 12, 9)              # resume from last day
+    new_listing = {**STOCK, "DATE_OF_LISTING": date(2024, 5, 10)}
+    assert md.backfill_bookmark(new_listing, {STOCK["ISIN_NUMBER"]: (date(2024, 5, 10), date(2026, 12, 1))}) \
+        == date(2026, 12, 1)
+    assert md.backfill_bookmark(s, {}) is None

@@ -357,7 +357,7 @@ def append_new_only(client, rows, master, columns, keys):
 
 def load_stocks(client, symbols=None):
     """Stocks to fetch: the stock list rows with ON_KITE = yes."""
-    sql = (f"SELECT ISIN_NUMBER, SYMBOL, NAME_OF_COMPANY, KITE_TRADINGSYMBOL, "
+    sql = (f"SELECT ISIN_NUMBER, SYMBOL, NAME_OF_COMPANY, KITE_TRADINGSYMBOL, DATE_OF_LISTING, "
            f"KITE_INSTRUMENT_TOKEN, {', '.join(n for n, _, _ in CHANGE_COLUMNS)} "
            f"FROM `{STOCK_TABLE}` WHERE ON_KITE AND KITE_INSTRUMENT_TOKEN IS NOT NULL")
     if symbols:
@@ -401,9 +401,25 @@ def fetch_window(end_day, bookmark, backfill, days=NORMAL_WINDOW_DAYS):
 
 
 def bookmarks(client):
-    return {r["ISIN_NUMBER"]: r["LAST_DATE"] for r in query(
-        client, f"SELECT ISIN_NUMBER, MAX(TRADE_DATE) AS LAST_DATE FROM `{DAILY_MASTER}` "
-                f"GROUP BY ISIN_NUMBER")}
+    """{isin: (first stored date, last stored date)} from the master."""
+    return {r["ISIN_NUMBER"]: (r["FIRST_DATE"], r["LAST_DATE"]) for r in query(
+        client, f"SELECT ISIN_NUMBER, MIN(TRADE_DATE) AS FIRST_DATE, MAX(TRADE_DATE) AS LAST_DATE "
+                f"FROM `{DAILY_MASTER}` GROUP BY ISIN_NUMBER")}
+
+
+def backfill_bookmark(stock, marks):
+    """Where a backfill can resume for one stock.
+    If its stored history already reaches back to 2020-01-01 (or to its listing
+    date, if later), carry on from its last stored date. Otherwise (e.g. only
+    recent days are stored) return None, so the whole history is fetched; days
+    already stored are skipped when saving."""
+    first_last = marks.get(stock["ISIN_NUMBER"])
+    if not first_last:
+        return None
+    first, last = first_last
+    listed = stock.get("DATE_OF_LISTING")
+    history_start = max(BACKFILL_START, listed) if listed else BACKFILL_START
+    return last if first <= history_start + timedelta(days=10) else None
 
 
 def stored_closes(client, since, isins=None):
@@ -489,7 +505,8 @@ def run_daily(end_day=None, symbols=None, backfill=False, kite=None, client=None
 
     load_ts, rows, failed, added, reloads = now_ist(), [], [], 0, []
     for i, s in enumerate(stocks, 1):
-        window = fetch_window(end_day, marks.get(s["ISIN_NUMBER"]), backfill, days)
+        mark = backfill_bookmark(s, marks) if backfill else None
+        window = fetch_window(end_day, mark, backfill, days)
         try:
             if window is not None:  # None = already up to date
                 got = candle_rows(s, kite.daily_candles(s["KITE_INSTRUMENT_TOKEN"], *window), load_ts)
