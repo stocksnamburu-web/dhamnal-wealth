@@ -6,14 +6,14 @@ is the "Dhamnal Wealth data platform: setup guide" document. This file is the sh
 ## Getting started in Cloud Shell
 
 ```bash
-git clone https://github.com/stocksnamburu-web/dhamnal-wealth.git
+gh auth login        # GitHub.com → HTTPS → Yes → Login with a web browser
+gh repo clone stocksnamburu-web/dhamnal-wealth
 cd dhamnal-wealth
 bash setup.sh
 ```
 
-The repo is private, so Cloud Shell asks for your GitHub username and a password.
-For the password, paste a GitHub personal access token (GitHub → Settings →
-Developer settings → Personal access tokens), not your GitHub password.
+The repo is private, so Cloud Shell first signs in to GitHub once with `gh auth login`.
+It shows a one-time code; open the link it prints, paste the code, and approve.
 
 Later, to get the newest code: `cd ~/dhamnal-wealth && git pull`.
 
