@@ -149,8 +149,14 @@ Kite limits: 3 candle calls a second, so one pull of all ~2,650 stocks takes abo
 ## Piece 7: sector for every stock (separate monthly job, not deployed)
 
 Code: `stock_sector/main.py`, a Cloud Run job `stock-sector`, run on the 1st of each month at 07:00 IST.
-Source: NSE's stock quote data, which carries NSE's 4-level classification (about 1 call a second,
-about 45 minutes for all stocks).
+NSE's own per-stock page blocks Google Cloud (403 on the first run), so the sources are:
+
+1. **BSE, all 4 levels** (BSE and NSE use the same classification): BSE's scrip list maps each ISIN to its
+   BSE code, then one call per company, about 1 a second (about 45 minutes). If BSE refuses 5 times in a row
+   it is skipped for that run, and the job says so.
+2. **NSE index list files** (Nifty 500, Microcap 250, Total Market) from NSE's archives, like the bhavcopy:
+   the SECTOR level only, about 750 bigger stocks; used only where BSE gave nothing, never replacing a BSE row.
+3. Anything left is UNCLASSIFIED in the views.
 
 Table `dw_kite_market_data.stock_sector`, one row per ISIN per period, never deleted: ISIN_NUMBER, SYMBOL,
 NAME_OF_COMPANY, MACRO_SECTOR, SECTOR, INDUSTRY, BASIC_INDUSTRY, VALID_FROM, VALID_TO (empty = current),
@@ -158,10 +164,10 @@ IS_CURRENT, SOURCE, LOAD_TIMESTAMP.
 
 - A stock's first classification is valid from 1900-01-01, so all its history gets a sector.
 - If NSE reclassifies a stock, the old row is closed the day before and a new row starts.
-- Stocks NSE doesn't classify, or that fail, keep their last known row. If fewer than half come back,
-  nothing is saved (NSE may be blocking Google Cloud); fallback:
-  `python stock_sector/main.py load-file sectors.csv` (columns ISIN_NUMBER, MACRO_SECTOR, SECTOR, INDUSTRY,
-  BASIC_INDUSTRY).
+- Stocks no source classifies, or that fail, keep their last known row. If fewer than 1 in 5 come back,
+  nothing is saved.
+- Manual fallback: on your own computer `python3 nse_sector_to_csv.py` writes `sectors.csv` from NSE; upload it
+  to Cloud Shell and run `python3 stock_sector/main.py load-file ~/sectors.csv`.
 
 Views with the 4 sector columns added (sector that applied on each row's date; no sector = UNCLASSIFIED):
 `stocks_daily_price_with_sector`, `stocks_daily_price_adjusted_with_sector`,
