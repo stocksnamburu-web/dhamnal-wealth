@@ -1,14 +1,14 @@
 """
 Nivesh Desk server: one small Cloud Run service that
 
-  * serves the website in web/ (only after the passcode is entered),
+  * serves the website in web/ (only after you sign in with your Google account),
   * reads your BigQuery prices and delivery data and hands them to the pages (/api/...),
   * adds live prices and index levels from Kite during market hours.
 
 Your Google and Kite keys stay on the server; the pages never see them.
 
 Secrets read (Secret Manager, project damnal-wealth):
-  portal-passcode      the passcode you type to open the site
+  portal-session-key   signs the sign-in cookie (made by deploy.sh)
   kite-api-key         already used by your market data jobs
   kite-access-token    saved each morning by your Kite login page
 
@@ -84,10 +84,13 @@ def forget_secret(name):
 
 
 # ---------------------------------------------------------------------------
-# Passcode
+# Sign-in: "Sign in with Google", only for the Google accounts in ALLOWED_EMAILS.
+# (If GOOGLE_CLIENT_ID is not set, the older passcode page is used instead.)
 # ---------------------------------------------------------------------------
 
-_fails = deque()          # times of recent wrong passcodes
+GOOGLE_CLIENT_ID = os.environ.get("GOOGLE_CLIENT_ID", "").strip()
+ALLOWED_EMAILS = {e.strip().lower() for e in os.environ.get("ALLOWED_EMAILS", "").split(",") if e.strip()}
+_fails = deque()          # times of recent failed sign-ins
 MAX_FAILS, FAIL_WINDOW = 10, 900
 
 
@@ -95,52 +98,117 @@ def passcode():
     return read_secret("portal-passcode", max_age=3600)
 
 
+def session_key():
+    """Key that signs the sign-in cookie. Secret portal-session-key (made by deploy.sh)."""
+    try:
+        return read_secret("portal-session-key", max_age=24 * 3600)
+    except Exception:  # noqa: BLE001  (older setups: derive it from the passcode)
+        return "nivesh-desk|" + passcode()
+
+
 @app.before_request
 def gate():
-    app.secret_key = hashlib.sha256(("nivesh-desk|" + passcode()).encode()).digest()
-    if request.path in ("/login", "/healthz") or session.get("ok"):
+    app.secret_key = hashlib.sha256(session_key().encode()).digest()
+    if request.path in ("/login", "/auth/google", "/healthz") or session.get("ok"):
         return None
     if request.path.startswith("/api/"):
         return json_response({"error": "login"}, 401)
     return redirect("/login")
 
 
-LOGIN_PAGE = """<!DOCTYPE html><html lang="en"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1"><title>Nivesh Desk</title>
-<style>
+def too_many_fails():
+    now = time.time()
+    while _fails and now - _fails[0] > FAIL_WINDOW:
+        _fails.popleft()
+    return len(_fails) >= MAX_FAILS
+
+
+LOGIN_STYLE = """<style>
 :root{color-scheme:light dark}
 body{margin:0;min-height:100vh;display:grid;place-items:center;font:16px/1.5 system-ui,sans-serif;
 background:light-dark(#dff1f7,#06222e);color:light-dark(#06222e,#e6f4f8)}
-form{background:light-dark(#fff,#0b3040);padding:28px;border-radius:16px;width:min(340px,90vw);
+.box{background:light-dark(#fff,#0b3040);padding:28px;border-radius:16px;width:min(340px,90vw);
 border:1px solid light-dark(#c9e2ea,#1b4a5c)}
 h1{margin:0 0 4px;font-size:24px}p{margin:0 0 16px;opacity:.75}
 input,button{width:100%;font:inherit;font-size:16px;padding:12px;border-radius:10px;box-sizing:border-box}
 input{border:1px solid light-dark(#c9e2ea,#1b4a5c);background:transparent;color:inherit;margin-bottom:12px}
 button{border:0;background:#06222e;color:#fff;font-weight:600;cursor:pointer}
-.bad{color:#cf2442}
-</style></head><body><form method="post" action="/login">
+.bad{color:#cf2442;opacity:1}
+</style>"""
+
+PASSCODE_PAGE = """<!DOCTYPE html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1"><title>Nivesh Desk</title>""" + LOGIN_STYLE + """
+</head><body><form class="box" method="post" action="/login">
 <h1>Nivesh Desk</h1><p>Private. Enter your passcode.</p>{msg}
 <input type="password" name="code" autocomplete="current-password" autofocus aria-label="Passcode" required>
 <button type="submit">Open</button></form></body></html>"""
 
+GOOGLE_PAGE = """<!DOCTYPE html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1"><title>Nivesh Desk</title>""" + LOGIN_STYLE + """
+<script src="https://accounts.google.com/gsi/client" async></script></head><body><div class="box">
+<h1>Nivesh Desk</h1><p>Private. Sign in with your Google account.</p>
+<div id="g_id_onload" data-client_id="{client}" data-callback="signedIn" data-auto_prompt="true" data-itp_support="true"></div>
+<div class="g_id_signin" data-type="standard" data-size="large" data-theme="outline" data-text="signin_with" data-width="284"></div>
+<p class="bad" id="msg" role="status">{msg}</p></div>
+<script>
+function signedIn(r) {
+  document.getElementById('msg').textContent = 'Checking…';
+  fetch('/auth/google', {method: 'POST', headers: {'Content-Type': 'application/json', 'X-Nivesh': '1'},
+    body: JSON.stringify({credential: r.credential})})
+    .then(function (x) { return x.json(); })
+    .then(function (j) { if (j.ok) location.href = '/'; else document.getElementById('msg').textContent = j.error; })
+    .catch(function () { document.getElementById('msg').textContent = 'Sign-in failed. Try again.'; });
+}
+</script></body></html>"""
+
+
+def verify_google_token(token):
+    """Google's signed ID token -> its claims (raises if not genuine, expired or for another app)."""
+    from google.auth.transport import requests as g_requests
+    from google.oauth2 import id_token
+    return id_token.verify_oauth2_token(token, g_requests.Request(), GOOGLE_CLIENT_ID)
+
 
 @app.route("/login", methods=["GET", "POST"])
 def login():
+    if GOOGLE_CLIENT_ID:
+        page = GOOGLE_PAGE.replace("{client}", GOOGLE_CLIENT_ID).replace("{msg}", "")
+        return Response(page, headers={"Cache-Control": "no-store"})
     msg = ""
     if request.method == "POST":
-        now = time.time()
-        while _fails and now - _fails[0] > FAIL_WINDOW:
-            _fails.popleft()
-        if len(_fails) >= MAX_FAILS:
+        if too_many_fails():
             msg = '<p class="bad">Too many tries. Wait 15 minutes.</p>'
         elif hmac.compare_digest(request.form.get("code", "").strip().encode(), passcode().encode()):
             session.permanent = True
             session["ok"] = True
             return redirect("/")
         else:
-            _fails.append(now)
+            _fails.append(time.time())
             msg = '<p class="bad">That passcode is not right.</p>'
-    return Response(LOGIN_PAGE.replace("{msg}", msg), headers={"Cache-Control": "no-store"})
+    return Response(PASSCODE_PAGE.replace("{msg}", msg), headers={"Cache-Control": "no-store"})
+
+
+@app.route("/auth/google", methods=["POST"])
+def auth_google():
+    if not GOOGLE_CLIENT_ID or request.headers.get("X-Nivesh") != "1":
+        return json_response({"ok": False, "error": "Google sign-in is not set up."}, 400)
+    if too_many_fails():
+        return json_response({"ok": False, "error": "Too many tries. Wait 15 minutes."}, 429)
+    try:
+        claims = verify_google_token((request.get_json(silent=True) or {}).get("credential", ""))
+    except Exception as e:  # noqa: BLE001
+        print(f"Google sign-in token refused: {e}")
+        _fails.append(time.time())
+        return json_response({"ok": False, "error": "Sign-in failed. Try again."}, 401)
+    email = str(claims.get("email", "")).lower()
+    if not claims.get("email_verified") or email not in ALLOWED_EMAILS:
+        print("Refused a Google sign-in from an account that is not allowed.")
+        _fails.append(time.time())
+        return json_response({"ok": False, "error": "This Google account is not allowed here."}, 403)
+    session.permanent = True
+    session["ok"] = True
+    session["email"] = email
+    return json_response({"ok": True})
 
 
 @app.route("/logout")

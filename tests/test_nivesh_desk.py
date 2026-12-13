@@ -8,6 +8,7 @@ import pyarrow as pa
 import pytest
 
 os.environ["PORTAL_PASSCODE"] = "test-pass"
+os.environ["PORTAL_SESSION_KEY"] = "test-session-key"
 os.environ["LOCAL_TEST"] = "1"
 import importlib.util, pathlib  # noqa: E402
 spec = importlib.util.spec_from_file_location("nivesh_desk_main", pathlib.Path(__file__).resolve().parents[1] / "nivesh_desk" / "main.py")
@@ -137,3 +138,34 @@ def test_parse_nse_csv(monkeypatch):
     monkeypatch.setitem(main._sector_cache, "at", 0)
     m = main.sector_map(fetch=lambda name: csv_text if name == "ind_nifty50list.csv" else "Company Name,Industry,Symbol\n")
     assert m == {"TCS": {"sec": "Information Technology", "ix": ["N50"]}}
+
+
+def test_google_sign_in_only_for_allowed_account(data, monkeypatch):
+    monkeypatch.setattr(main, "DATA", data)
+    monkeypatch.setattr(main, "GOOGLE_CLIENT_ID", "client-123")
+    monkeypatch.setattr(main, "ALLOWED_EMAILS", {"me@example.com"})
+    main._fails.clear()
+    tokens = {"good": {"email": "Me@Example.com", "email_verified": True},
+              "other": {"email": "someone@example.com", "email_verified": True},
+              "unverified": {"email": "me@example.com", "email_verified": False}}
+
+    def verify(token):
+        if token not in tokens:
+            raise ValueError("bad token")
+        return tokens[token]
+    monkeypatch.setattr(main, "verify_google_token", verify)
+    client = main.app.test_client()
+    page = client.get("/login").get_data(as_text=True)
+    assert "client-123" in page and "accounts.google.com/gsi/client" in page
+    post = lambda t, h={"X-Nivesh": "1"}: client.post("/auth/google", json={"credential": t}, headers=h)
+    assert post("good", {}).status_code == 400                 # missing the page's own header
+    assert post("forged").status_code == 401
+    assert post("other").status_code == 403
+    assert post("unverified").status_code == 403
+    assert client.get("/api/market").status_code == 401
+    assert client.post("/login", data={"code": "test-pass"}).status_code == 200   # passcode is off now
+    assert client.get("/api/market").status_code == 401
+    assert post("good").get_json() == {"ok": True}
+    assert client.get("/api/market").status_code == 200
+    client.get("/logout")
+    assert client.get("/api/market").status_code == 401

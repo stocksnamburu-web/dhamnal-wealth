@@ -108,13 +108,20 @@ and notes. It only **reads** BigQuery; nothing here writes to your tables.
 | Sectors, Nifty 50/500 membership | NSE's public index lists, refreshed daily |
 | Live prices and index levels | Kite quotes every 15 seconds in market hours (needs the day's Kite login) |
 
-- Private: one Cloud Run service, opened with a passcode (secret `portal-passcode`, kept 30 days per device).
+- Private: one Cloud Run service. You open it with **Sign in with Google**; only the Google account you use in
+  Cloud Shell is allowed (stays signed in 30 days per device). Secrets: `portal-google-client-id`, `portal-session-key`.
 - Without the day's Kite login it shows the latest closing prices and a "Log in to Kite" link.
 - Holdings, to-dos, notes and watchlist are saved in your browser (My desk > Download backup to move them).
 - Costs: scales to zero when unused; BigQuery reads stay well inside the free 1 TB a month.
 
-Setup (once, in Cloud Shell): `git pull && bash nivesh_desk/deploy.sh`. It asks you to choose a passcode and prints
-the website address. Run it again after updates. New passcode: `bash nivesh_desk/deploy.sh --new-passcode`.
+Google sign-in setup (once, about 5 minutes, in the Google Cloud console for project damnal-wealth):
+1. Google Auth Platform > Get started: app name `Nivesh Desk`, your email as support and contact email,
+   audience **External**. Then Audience > Test users > add your own Gmail.
+2. Google Auth Platform > Clients > Create client > **Web application**. Under Authorized JavaScript origins add both
+   website addresses that deploy.sh printed. Create, then copy the Client ID (ends in `.apps.googleusercontent.com`).
+3. Cloud Shell: `cd ~/dhamnal-wealth && git pull && bash nivesh_desk/deploy.sh --google PASTE_CLIENT_ID`
+
+After that, updates are just `git pull && bash nivesh_desk/deploy.sh`.
 Test locally on sample data: open `nivesh_desk/web/index.html` in a browser.
 
 ## Piece 6: 1-minute candles every 30 minutes (separate service, not deployed)
