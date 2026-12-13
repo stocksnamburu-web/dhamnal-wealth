@@ -164,13 +164,21 @@
   root.innerHTML = '<p class="loading">Loading market data…</p>';
   (location.protocol === 'file:' ? Promise.reject('no server') : fetch('api/market')).then(function (r) {
     if (r.status === 401) { location.href = 'login'; throw 'login'; }
+    if (r.status >= 500) { root.innerHTML = '<div class="empty">Could not load your data from BigQuery right now (error ' + r.status + '). Refresh in a minute.</div>'; throw 'shown'; }
     if (!r.ok || (r.headers.get('content-type') || '').indexOf('json') < 0) throw 'no server';
     return r.json();
   }).then(function (j) {
     if (!j.stocks || !j.stocks.length) throw 'empty';
-    M.loadReal(j); start();
+    try { M.loadReal(j); } catch (err) {
+      // Never fall back to made-up numbers on your own site: say what went wrong instead.
+      console.error(err);
+      root.innerHTML = '<div class="empty">Your data loaded but could not be shown (' + P.esc(err && err.message || err) + '). Please send this message to Claude.</div>';
+      throw 'shown';
+    }
+    start();
   }).catch(function (e) {
-    if (e === 'login') return;
+    if (e === 'login' || e === 'shown') return;
+    if (e === 'empty') { root.innerHTML = '<div class="empty">No price data came back from BigQuery yet. Try again in a minute.</div>'; return; }
     M.load(); start();
   });
 })(window.P);

@@ -59,8 +59,8 @@
   }
 
   function refresh(s) {
-    const h = s.hist, last = h[h.length - 1], prev = h[h.length - 2];
-    s.price = last.c; s.prev = prev.c;
+    const h = s.hist, last = h[h.length - 1], prev = h.length > 1 ? h[h.length - 2] : last; // new listings have 1 day
+    s.price = last.c; s.prev = last.live && s.qPrev ? s.qPrev : prev.c;
     s.chg = s.price - s.prev; s.chgPct = (s.chg / s.prev) * 100;
     s.volume = last.v;
     if (s.shares) s.mcap = (s.shares * s.price) / 1e7;
@@ -179,6 +179,7 @@
   P.market = {
     stocks: [], indices: [], byId: {}, dates: [], listeners: [], source: 'sample', lastTick: new Date(),
     load: function () {
+      this.source = 'sample'; this.live = null;
       const dates = tradingDates(DAYS);
       this.dates = dates;
       let rows = P.SAMPLE.stocks.map(function (r) { return r.slice(); });
@@ -232,7 +233,7 @@
       this._json = json; this.source = 'real'; this.asOf = json.asOf;
       const self = this, user = {};
       (P.store.get('userRows', []) || []).forEach(function (u) { user[u[0]] = u; });
-      this.stocks = json.stocks.map(function (x) {
+      this.stocks = json.stocks.filter(function (x) { return x && x.s && x.cl && x.cl.length; }).map(function (x) {
         const s = { sym: x.s, name: x.n, isin: x.i, series: x.se, sector: x.sec || 'Other', ix: x.ix || [], id: slug(x.s),
           mcap: null, pe: null, pb: null, roe: null, dy: null, beta: null, srv: x.st, base: x.c, full: false };
         const u = user[x.s]; // fundamentals the person pasted on "My data"
@@ -258,11 +259,9 @@
         const s = self.byId[id];
         if (!s || s.full || self.source !== 'real') return null;
         return s._loading || (s._loading = fetch('api/history/' + encodeURIComponent(s.sym)).then(function (r) { return r.json(); }).then(function (h) {
-          const live = s.hist[s.hist.length - 1];
           s.hist = h.d.map(function (d, i) { return { d: new Date(d + 'T00:00:00'), o: h.o[i], h: h.h[i], l: h.l[i], c: h.c[i], v: h.v[i], dp: h.dp[i] }; });
-          const last = s.hist[s.hist.length - 1];
-          if (live.d > last.d) s.hist.push(live); else if (+live.d === +last.d) Object.assign(last, { c: live.c, h: Math.max(last.h, live.h), l: Math.min(last.l, live.l), v: Math.max(last.v, live.v) });
           s.full = true; s._loading = null; refresh(s);
+          if (self.live && self.live.ok) self.applyQuote(s, self.live.q[s.sym], self.live.open);
         }).catch(function (e) { s._loading = null; console.error(e); }));
       }));
     },
@@ -270,23 +269,35 @@
     applyLive: function (p) {
       this.live = p; this.lastTick = new Date();
       if (!p || !p.ok) return;
-      const self = this, today = new Date(); today.setHours(0, 0, 0, 0);
-      const apply = function (s, q) {
-        if (!q || !q[0]) return;
-        const h = s.hist, last = h[h.length - 1];
-        if (p.open && +last.d < +today) {            // first live tick of a new day: start today's candle
-          h.push({ d: new Date(today), o: q[2] || q[0], h: q[3] || q[0], l: q[4] || q[0], c: q[0], v: q[5] || 0 });
-          if (q[1]) h[h.length - 2].c = q[1];
-          if (s.srv) s.base = q[1] || s.base;
-        } else {
-          last.c = q[0]; if (q[3]) last.h = q[3]; if (q[4]) last.l = q[4]; if (q[5]) last.v = q[5];
-          if (q[1] && h.length > 1) h[h.length - 2].c = q[1];
-        }
-        refresh(s);
-      };
-      this.stocks.forEach(function (s) { apply(s, p.q[s.sym]); });
-      this.indices.forEach(function (ix) { apply(ix, p.ix[ix.id]); });
+      const self = this;
+      this.stocks.forEach(function (s) { self.applyQuote(s, p.q[s.sym], p.open); });
+      this.indices.forEach(function (ix) { self.applyQuote(ix, p.ix[ix.id], p.open); });
       this.listeners.forEach(function (fn) { try { fn(); } catch (e) { console.error(e); } });
+    },
+    // One Kite quote [ltp, prevClose, open, high, low, volume] onto a stock's daily candles.
+    // A quote is only ever a candle for its own trading day: if our last stored day is older than the
+    // day before the quote's day, it becomes a new candle; otherwise it updates that day's candle.
+    applyQuote: function (s, q, open) {
+      if (!q || !q[0]) return;
+      const h = s.hist, last = h[h.length - 1];
+      const today = new Date(); today.setHours(0, 0, 0, 0);
+      const prev = h.length > 1 ? h[h.length - 2] : null;
+      // Is the stored last close the same as Kite's previous close? Then the quote is a newer day.
+      const newer = open ? +last.d < +today : (q[1] && Math.abs(last.c - q[1]) / q[1] < 0.0005 && Math.abs(last.c - q[0]) > 1e-9);
+      if (newer) {
+        let d = open ? new Date(today) : new Date(last.d.getTime() + 86400000);
+        while (!open && d.getDay() % 6 === 0) d = new Date(d.getTime() + 86400000);
+        h.push({ d: d, o: q[2] || q[0], h: Math.max(q[3] || q[0], q[0]), l: Math.min(q[4] || q[0], q[0]), c: q[0], v: q[5] || 0, live: true });
+        if (s.srv) s.base = q[1] || s.base;
+      } else if (!prev || !q[1] || Math.abs(prev.c - q[1]) / q[1] < 0.02) {
+        // Same day as our last candle: keep its open, widen high/low only with sane values.
+        last.c = q[0]; last.live = true;
+        if (q[3] && q[3] >= q[0]) last.h = Math.max(last.h, q[3]);
+        if (q[4] && q[4] <= q[0]) last.l = Math.min(last.l, q[4]);
+        if (q[5]) last.v = Math.max(last.v || 0, q[5]);
+      } else return;                                  // quote doesn't line up with our days: ignore it
+      if (q[1]) s.qPrev = q[1];
+      refresh(s);
     },
     loadIndices: function (j) {
       if (!j || !j.ok) return;

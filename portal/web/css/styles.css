@@ -105,7 +105,7 @@ input:focus-visible,select:focus-visible,textarea:focus-visible,button:focus-vis
 /* figures */
 .fig{position:relative;min-height:340px}
 .fig.sm{min-height:220px}
-.fig>svg{position:absolute;inset:0;width:100%;height:100%;overflow:visible}
+.fig>svg{position:absolute;inset:0;width:100%;height:100%;overflow:hidden}
 .fig .tip{position:absolute;pointer-events:none;background:var(--ink);color:var(--bg);font-size:12px;padding:6px 9px;border-radius:7px;white-space:nowrap;display:none;z-index:5;line-height:1.4}
 svg text{fill:var(--mute);font:11px Inter,sans-serif}
 .big{font:600 clamp(28px,4vw,44px)/1 "Space Grotesk",sans-serif}
