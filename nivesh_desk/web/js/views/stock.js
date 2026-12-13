@@ -11,6 +11,14 @@
     if (st8.sma20) ov.push({ values: P.ind.sma(closes, 20).slice(-n), color: '#2f8fd8' });
     if (st8.sma50) ov.push({ values: P.ind.sma(closes, 50).slice(-n), color: 'var(--accent)' });
     P.chart.price(root.querySelector('#stFig'), { hist: s.hist.slice(-n), type: st8.type, volume: st8.vol, overlays: ov });
+    const dFig = root.querySelector('#stDel');
+    if (dFig) {
+      const avg = s.hist.map(function (h, i, a) {
+        const w = a.slice(Math.max(0, i - 19), i + 1).map(function (x) { return x.dp; }).filter(function (v) { return v != null; });
+        return w.length >= 5 ? w.reduce(function (t, v) { return t + v; }, 0) / w.length : null;
+      });
+      P.chart.deliv(dFig, { hist: s.hist.slice(-n), avg: avg.slice(-n) });
+    }
     root.querySelectorAll('#stCtl [data-r]').forEach(function (b) { b.classList.toggle('on', +b.dataset.r === st8.range); });
     root.querySelectorAll('#stCtl [data-t]').forEach(function (b) { b.classList.toggle('on', b.dataset.t === st8.type); });
     root.querySelectorAll('#stCtl [data-o]').forEach(function (b) { b.classList.toggle('on', !!st8[b.dataset.o]); });
@@ -62,6 +70,17 @@
         '<div class="seg"><button type="button" data-o="sma20"><span style="color:#2f8fd8">●</span> SMA 20</button><button type="button" data-o="sma50"><span style="color:var(--accent)">●</span> SMA 50</button><button type="button" data-o="vol">Volume</button></div></div>' +
         '<div class="fig" id="stFig" style="min-height:380px"></div></section>' +
         '<section class="panel c4">' + scoreBlock(s) + '</section>' +
+        (M.source === 'real' ? '<section class="panel c8 grow"><div class="phead"><h2>Delivery %</h2><span class="small mute">Share of traded shares actually taken home. <b style="color:var(--accent)">■</b> 1.5× its 20-day average or more</span></div><div class="fig sm" id="stDel" style="min-height:180px"></div></section>' +
+          '<section class="panel c4"><div class="phead"><h2>Swing levels</h2></div><div class="kv" style="grid-template-columns:1fr">' +
+          [['Previous 20-day high', st.hi20p, st.hi20p && s.price > st.hi20p ? 'Broken out above' : null],
+           ['Previous 20-day low', st.lo20p, st.lo20p && s.price < st.lo20p ? 'Broken down below' : null],
+           ['Previous 52-week high', st.hi52p, st.hi52p && s.price > st.hi52p ? 'New 52-week high' : null],
+           ['20-day average', st.sma20, null], ['50-day average', st.sma50, null]].map(function (k) {
+            return '<div><span>' + k[0] + '</span><b class="nowrap">₹' + P.fmt(k[1]) + (k[1] ? ' <span class="small ' + P.cls(s.price - k[1]) + '">' + P.pct((s.price / k[1] - 1) * 100, 1) + '</span>' : '') + (k[2] ? ' <span class="chip up">' + k[2] + '</span>' : '') + '</b></div>';
+          }).join('') +
+          '<div><span>ATR (14 days)</span><b class="nowrap">₹' + P.fmt(st.atr) + ' <span class="small mute">' + P.fmt(st.atrPct, 1) + '%</span></b></div>' +
+          '<div><span>Price − 2 ATR</span><b class="nowrap">₹' + P.fmt(st.atr ? s.price - 2 * st.atr : null) + '</b></div>' +
+          '</div><p class="note">The previous highs and lows leave out the latest day, so price above them is a fresh breakout. Price − 2 ATR is a common volatility-based stop distance, for reference only.</p></section>' : '') +
         '<section class="panel c6"><div class="phead"><h2>Key numbers</h2></div><div class="kv">' +
         (real ? [['Value traded', '₹' + P.fmt(st.turn20, 1) + ' Cr/day'], ['Delivery (latest)', st.deliv == null ? '–' : P.fmt(st.deliv, 1) + '%'], ['Delivery (20-day avg)', st.deliv20 == null ? '–' : P.fmt(st.deliv20, 1) + '%'], ['ISIN', P.esc(s.isin || '–')], ['Series', P.esc(s.series || '–')], ['Indices', P.esc((s.ix || []).map(function (t) { return { N50: 'Nifty 50', N500: 'Nifty 500', NTM: 'Total Market' }[t]; }).join(', ') || '–')]] :
         [['Market cap', P.cap(s.mcap)], ['P/E', P.fmt(s.pe, 1)], ['P/B', P.fmt(s.pb, 1)], ['ROE', P.fmt(s.roe, 1) + '%'], ['Dividend yield', P.fmt(s.dy, 2) + '%'], ['Beta', P.fmt(s.beta, 2)]]).concat([

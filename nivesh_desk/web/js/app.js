@@ -57,13 +57,13 @@
 
   // ---- router (#markets, #stock-tcs, …) ----
   function route() {
-    const h = (location.hash || '#desk').slice(1);
+    const h = (location.hash || '#swing').slice(1);
     let name = h, param = null;
     if (h.indexOf('stock-') === 0) { name = 'stock'; param = h.slice(6); }
-    const view = P.views[name] || P.views.desk;
+    const view = P.views[name] || P.views.swing;
     P.chart.reset();
     document.title = (view.title + ' · ') + 'Nivesh Desk';
-    document.querySelectorAll('#nav a').forEach(function (a) { a.classList.toggle('on', a.getAttribute('href') === '#' + (P.views[name] ? name : 'desk')); });
+    document.querySelectorAll('#nav a').forEach(function (a) { a.classList.toggle('on', a.getAttribute('href') === '#' + (P.views[name] ? name : 'swing')); });
     current = { view: view, param: param };
     root.innerHTML = '';
     view.render(root, param);
@@ -117,7 +117,7 @@
   function setPill() {
     const pill = document.getElementById('dataPill');
     if (M.source === 'real') {
-      document.getElementById('footNote').innerHTML = '<strong>Nivesh Desk</strong>, your private market desk. Prices and delivery come from your BigQuery tables (NSE via Kite), live prices from your Kite login. Sectors follow NSE\'s industry lists. Nothing here is investment advice. <a href="logout">Sign out</a>';
+      document.getElementById('footNote').innerHTML = '<strong>Nivesh Desk</strong>, your private market desk. Prices and delivery come from your BigQuery tables (NSE via Kite), live prices from your Kite login. Sectors come from your stock_sector table. Nothing here is investment advice. <a href="logout">Sign out</a>';
       const live = M.live && M.live.ok && M.live.open;
       pill.textContent = live ? 'Live' : 'Your data'; pill.classList.add('real');
       tickBtn.hidden = true;

@@ -95,26 +95,46 @@ goes slowly from 2020-01-01, skips days already stored and carries on if run aga
 
 ## Piece 5: Nivesh Desk, your private market website
 
-Code: `nivesh_desk/` (own `main.py`, website in `nivesh_desk/web/`). A Moneycontrol/Tickertape-style site for you
-only: ticker, markets page (indices, breadth, sectors, movers, volume shockers), sector heatmap, screener for every
-NSE stock, stock pages with 2 years of candles, SMA/RSI/MACD and delivery %, compare, watchlist, holdings, to-dos
-and notes. It only **reads** BigQuery; nothing here writes to your tables.
+Code: `nivesh_desk/` (own `main.py`, website in `nivesh_desk/web/`). A private site for you only, built around
+swing trading (2 to 20 day holds). It only **reads** BigQuery; nothing here writes to your tables.
+
+- **Swing desk** (home page): market pulse (advancing/declining, % above 20 and 50-day averages, breakouts, new
+  highs), sector strength over 1D/1W/1M, and today's setups: 20-day breakout on volume, 52-week high, volume
+  spike, delivery spike, pullback in uptrend, leaders of strong sectors. Filter by sector and minimum value traded.
+- **Stock page**: candles with 20/50-day averages and volume, a delivery % chart against its 20-day average, and
+  swing levels (previous 20-day high/low, 52-week high, ATR, price − 2 ATR).
+- Also: sector heatmap, screener for every NSE stock, markets page, compare, watchlist, holdings, to-dos, notes.
 
 | Data | From |
 |---|---|
-| Daily prices, 2 years | `stocks_daily_price_adjusted` (re-read when the table changes, about 140 MB a time) |
+| Daily prices, 2 years | `stocks_daily_price_adjusted` (re-read when the table changes, about 170 MB a time) |
 | Delivery % | `stocks_daily_delivery_master` |
 | Stock list, Kite symbols | `stocks_nse_kite_base_master` |
-| Sectors, Nifty 50/500 membership | NSE's public index lists, refreshed daily |
+| Sectors | `stock_sector` (current rows, SECTOR level); NSE's index lists as a backup |
 | Live prices and index levels | Kite quotes every 15 seconds in market hours (needs the day's Kite login) |
 
-- Private: one Cloud Run service, opened with a passcode (secret `portal-passcode`, kept 30 days per device).
 - Without the day's Kite login it shows the latest closing prices and a "Log in to Kite" link.
 - Holdings, to-dos, notes and watchlist are saved in your browser (My desk > Download backup to move them).
 - Costs: scales to zero when unused; BigQuery reads stay well inside the free 1 TB a month.
 
-Setup (once, in Cloud Shell): `git pull && bash nivesh_desk/deploy.sh`. It asks you to choose a passcode and prints
-the website address. Run it again after updates. New passcode: `bash nivesh_desk/deploy.sh --new-passcode`.
+Setup (in Cloud Shell): `git pull && bash nivesh_desk/deploy.sh`. The first time it asks you to choose a passcode,
+then prints the website address. Run it again after updates. New passcode: `bash nivesh_desk/deploy.sh --new-passcode`.
+
+### Google sign-in (recommended)
+
+Switches the site from the passcode to "Sign in with Google", open only to the Google account(s) you name.
+
+1. Google Cloud console, project damnal-wealth: **Google Auth Platform > Branding** (or **APIs & Services > OAuth
+   consent screen**). If asked, click Get started: app name `Nivesh Desk`, your email as support and contact email,
+   Audience **External**. Leave it in **Testing**, and under **Audience > Test users** add your Gmail.
+2. **Google Auth Platform > Clients > Create client**: type **Web application**, name `Nivesh Desk`. Under
+   **Authorized JavaScript origins** add both website addresses that `deploy.sh` printed. No redirect URIs. Create,
+   and copy the **Client ID** (ends in `.apps.googleusercontent.com`).
+3. In Cloud Shell: `bash nivesh_desk/deploy.sh --google <CLIENT_ID> you@gmail.com`
+   (several accounts: `a@gmail.com,b@gmail.com`).
+
+Later runs of `deploy.sh` keep Google sign-in on. Signing out (footer link) needs a fresh Google sign-in.
+
 Test locally on sample data: open `nivesh_desk/web/index.html` in a browser.
 
 ## Piece 6: 1-minute candles every 30 minutes (separate service, not deployed)

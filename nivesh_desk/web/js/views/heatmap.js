@@ -35,7 +35,7 @@
   P.views.heatmap = {
     title: 'Heatmap',
     render: function (root) {
-      root.innerHTML = '<div class="pagehead"><div><h1>Sector heatmap</h1><p>' + (P.market.source === 'real' ? 'NSE 500 stocks grouped by NSE industry, sized by value traded (top 30 per industry) and coloured by return.' : 'Each tile is a stock, sized by market cap and coloured by its return.') + ' Spot rotation: which sectors lead, which lag, and who breaks from their pack.</p></div>' +
+      root.innerHTML = '<div class="pagehead"><div><h1>Sector heatmap</h1><p>' + (P.market.source === 'real' ? 'Stocks grouped by sector, sized by value traded (top 30 per sector) and coloured by return.' : 'Each tile is a stock, sized by market cap and coloured by its return.') + ' Spot rotation: which sectors lead, which lag, and who breaks from their pack.</p></div>' +
         '<div class="ctrls"><div class="seg" id="hmSeg">' + PERIODS.map(function (p) { return '<button type="button" data-p="' + p[1] + '" class="' + (p[1] === period ? 'on' : '') + '">' + p[0] + '</button>'; }).join('') + '</div>' +
         '<div class="legend"><span id="hmScale"></span><i></i><span id="hmScale2"></span></div></div></div><div class="hm" id="hm"></div>';
       build(root);

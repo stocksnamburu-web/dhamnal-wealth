@@ -114,6 +114,51 @@
     C.mount(fig, draw);
   };
 
+  // Delivery % bars with the 20-day average as a line. opts: {hist:[{d,dp,v}], avg:[...]} (same length)
+  C.deliv = function (fig, o) {
+    fig.innerHTML = '<svg role="img" aria-label="Delivery percentage chart"></svg><div class="tip"></div>';
+    const svg = fig.querySelector('svg'), tip = fig.querySelector('.tip');
+    let L = null;
+    function draw() {
+      const W = svg.clientWidth, H = svg.clientHeight; if (!W || !H) return;
+      const data = o.hist, n = data.length, narrow = W < 520;
+      const padL = 6, padR = narrow ? 46 : 62, padT = 8, padB = 22, ph = H - padT - padB;
+      const step = (W - padL - padR) / n, bw = Math.max(1, step * 0.62);
+      const x = function (i) { return padL + (i + 0.5) * step; };
+      const y = function (v) { return padT + (100 - v) / 100 * ph; };
+      let s = '';
+      [0, 25, 50, 75, 100].forEach(function (t) {
+        s += '<line x1="' + padL + '" x2="' + (W - padR) + '" y1="' + y(t) + '" y2="' + y(t) + '" style="stroke:var(--line)"/>';
+        s += '<text x="' + (W - padR + 6) + '" y="' + (y(t) + 4) + '">' + t + '%</text>';
+      });
+      data.forEach(function (d, i) {
+        if (d.dp == null) return;
+        const hi = o.avg[i] != null && d.dp >= 1.5 * o.avg[i];
+        s += '<rect x="' + (x(i) - bw / 2) + '" y="' + y(d.dp) + '" width="' + bw + '" height="' + (padT + ph - y(d.dp)) + '" style="fill:' + (hi ? 'var(--accent)' : '#2f8fd8') + ';opacity:' + (hi ? 0.95 : 0.5) + '"/>';
+      });
+      let path = '', on = false;
+      o.avg.forEach(function (v, i) { if (v == null) return; path += (on ? 'L' : 'M') + x(i).toFixed(1) + ',' + y(v).toFixed(1); on = true; });
+      s += '<path d="' + path + '" style="fill:none;stroke:var(--ink);stroke-width:1.5"/>';
+      const nl = narrow ? 3 : 6;
+      for (let k = 0; k < nl; k++) {
+        const i = Math.round(k * (n - 1) / (nl - 1));
+        s += '<text x="' + x(i) + '" y="' + (H - 5) + '" text-anchor="' + (k === 0 ? 'start' : k === nl - 1 ? 'end' : 'middle') + '">' + P.esc(P.dateStr(data[i].d, n > 130)) + '</text>';
+      }
+      svg.innerHTML = s;
+      L = { x: x, step: step, padL: padL, W: W, n: n };
+    }
+    svg.addEventListener('mousemove', function (e) {
+      if (!L) return;
+      const r = svg.getBoundingClientRect(), i = Math.max(0, Math.min(L.n - 1, Math.floor((e.clientX - r.left - L.padL) / L.step)));
+      const d = o.hist[i];
+      tip.innerHTML = '<b>' + P.esc(P.dateStr(d.d, true)) + '</b><br>Delivery ' + (d.dp == null ? 'not available' : P.fmt(d.dp, 1) + '%') + '<br>20-day avg ' + (o.avg[i] == null ? '–' : P.fmt(o.avg[i], 1) + '%') + (d.v ? '<br>Delivered ≈ ' + P.vol(d.dp == null ? 0 : d.v * d.dp / 100) : '');
+      tip.style.display = 'block';
+      tip.style.left = Math.min(Math.max(0, L.x(i) + 12), L.W - tip.offsetWidth) + 'px'; tip.style.top = '6px';
+    });
+    svg.addEventListener('mouseleave', function () { tip.style.display = 'none'; });
+    C.mount(fig, draw);
+  };
+
   // Multi-series line chart. opts: {dates, series:[{name,values,color}], yfmt}
   C.lines = function (fig, o) {
     fig.innerHTML = '<svg role="img" aria-label="Comparison chart"></svg><div class="tip"></div>';

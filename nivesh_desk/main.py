@@ -36,6 +36,7 @@ PROJECT_ID = os.environ.get("GCP_PROJECT", "damnal-wealth")
 PRICES = os.environ.get("PRICES_TABLE", f"{PROJECT_ID}.dw_kite_market_data.stocks_daily_price_adjusted")
 DELIVERY = os.environ.get("DELIVERY_TABLE", f"{PROJECT_ID}.dw_kite_market_data.stocks_daily_delivery_master")
 STOCK_LIST = os.environ.get("STOCK_LIST_TABLE", f"{PROJECT_ID}.dw_nse_kite_first_download.stocks_nse_kite_base_master")
+SECTORS = os.environ.get("SECTOR_TABLE", f"{PROJECT_ID}.dw_kite_market_data.stock_sector")
 HISTORY_DAYS = int(os.environ.get("HISTORY_DAYS", "800"))   # calendar days kept in memory (about 2 years)
 KITE_LOGIN_URL = os.environ.get("KITE_LOGIN_URL", "")
 WEB = os.path.join(os.path.dirname(os.path.abspath(__file__)), "web")
@@ -84,21 +85,52 @@ def forget_secret(name):
 
 
 # ---------------------------------------------------------------------------
-# Passcode
+# Sign-in: Google sign-in limited to your own account(s), or a passcode
 # ---------------------------------------------------------------------------
+# With GOOGLE_CLIENT_ID set, only the Google accounts in ALLOWED_EMAILS get in and the passcode is off.
+# Without it, the site falls back to the passcode in Secret Manager (portal-passcode).
 
-_fails = deque()          # times of recent wrong passcodes
+GOOGLE_CLIENT_ID = os.environ.get("GOOGLE_CLIENT_ID", "").strip()
+ALLOWED_EMAILS = {e.strip().lower() for e in os.environ.get("ALLOWED_EMAILS", "").split(",") if e.strip()}
+_fails = deque()          # times of recent wrong sign-ins
 MAX_FAILS, FAIL_WINDOW = 10, 900
+
+
+def google_mode():
+    return bool(GOOGLE_CLIENT_ID)
 
 
 def passcode():
     return read_secret("portal-passcode", max_age=3600)
 
 
+_key_cache = {"at": 0, "key": None}
+
+
+def session_key():
+    """Key that signs the sign-in cookie, re-read hourly. Changing the secret signs everybody out."""
+    if _key_cache["key"] and time.time() - _key_cache["at"] < 3600:
+        return _key_cache["key"]
+    try:
+        base = read_secret("portal-session-key", max_age=3600)
+    except Exception:  # noqa: BLE001  (older deployments only have the passcode)
+        base = passcode()
+    _key_cache.update(at=time.time(), key=hashlib.sha256(("nivesh-desk|" + base).encode()).digest())
+    return _key_cache["key"]
+
+
+def signed_in():
+    if not session.get("ok"):
+        return False
+    if google_mode():
+        return session.get("email", "").lower() in ALLOWED_EMAILS
+    return session.get("email") is None
+
+
 @app.before_request
 def gate():
-    app.secret_key = hashlib.sha256(("nivesh-desk|" + passcode()).encode()).digest()
-    if request.path in ("/login", "/healthz") or session.get("ok"):
+    app.secret_key = session_key()
+    if request.path in ("/login", "/logout", "/auth/google", "/healthz") or signed_in():
         return None
     if request.path.startswith("/api/"):
         return json_response({"error": "login"}, 401)
@@ -111,42 +143,106 @@ LOGIN_PAGE = """<!DOCTYPE html><html lang="en"><head><meta charset="utf-8">
 :root{color-scheme:light dark}
 body{margin:0;min-height:100vh;display:grid;place-items:center;font:16px/1.5 system-ui,sans-serif;
 background:light-dark(#dff1f7,#06222e);color:light-dark(#06222e,#e6f4f8)}
-form{background:light-dark(#fff,#0b3040);padding:28px;border-radius:16px;width:min(340px,90vw);
-border:1px solid light-dark(#c9e2ea,#1b4a5c)}
+form,.card{background:light-dark(#fff,#0b3040);padding:28px;border-radius:16px;width:min(340px,90vw);
+border:1px solid light-dark(#c9e2ea,#1b4a5c);box-sizing:border-box}
 h1{margin:0 0 4px;font-size:24px}p{margin:0 0 16px;opacity:.75}
 input,button{width:100%;font:inherit;font-size:16px;padding:12px;border-radius:10px;box-sizing:border-box}
 input{border:1px solid light-dark(#c9e2ea,#1b4a5c);background:transparent;color:inherit;margin-bottom:12px}
 button{border:0;background:#06222e;color:#fff;font-weight:600;cursor:pointer}
-.bad{color:#cf2442}
-</style></head><body><form method="post" action="/login">
+.bad{color:#cf2442;opacity:1}
+</style>{head}</head><body>{body}</body></html>"""
+
+PASSCODE_FORM = """<form method="post" action="/login">
 <h1>Nivesh Desk</h1><p>Private. Enter your passcode.</p>{msg}
 <input type="password" name="code" autocomplete="current-password" autofocus aria-label="Passcode" required>
-<button type="submit">Open</button></form></body></html>"""
+<button type="submit">Open</button></form>"""
+
+GOOGLE_CARD = """<div class="card"><h1>Nivesh Desk</h1><p>Private. Sign in with your Google account.</p>
+<p class="bad" id="msg" role="status">{msg}</p>
+<div id="gbtn"></div></div>
+<script>
+function onCredential(r) {
+  fetch('/auth/google', {method: 'POST', headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({credential: r.credential})})
+    .then(function (x) { return x.json().then(function (j) { return [x.ok, j]; }); })
+    .then(function (a) { if (a[0]) location.href = '/'; else document.getElementById('msg').textContent = a[1].error; })
+    .catch(function () { document.getElementById('msg').textContent = 'Could not reach the server. Try again.'; });
+}
+window.onload = function () {
+  var out = location.search.indexOf('out=1') >= 0;
+  google.accounts.id.initialize({client_id: {client_id}, callback: onCredential, auto_select: !out});
+  google.accounts.id.renderButton(document.getElementById('gbtn'), {theme: 'filled_black', size: 'large', width: 280});
+  if (out) google.accounts.id.disableAutoSelect(); else google.accounts.id.prompt();
+};
+</script>"""
+
+
+def too_many_fails():
+    now = time.time()
+    while _fails and now - _fails[0] > FAIL_WINDOW:
+        _fails.popleft()
+    return len(_fails) >= MAX_FAILS
 
 
 @app.route("/login", methods=["GET", "POST"])
 def login():
+    if google_mode():
+        body = GOOGLE_CARD.replace("{client_id}", json.dumps(GOOGLE_CLIENT_ID)).replace("{msg}", "")
+        head = '<script src="https://accounts.google.com/gsi/client" async defer></script>'
+        return Response(LOGIN_PAGE.replace("{head}", head).replace("{body}", body),
+                        headers={"Cache-Control": "no-store"})
     msg = ""
     if request.method == "POST":
-        now = time.time()
-        while _fails and now - _fails[0] > FAIL_WINDOW:
-            _fails.popleft()
-        if len(_fails) >= MAX_FAILS:
+        if too_many_fails():
             msg = '<p class="bad">Too many tries. Wait 15 minutes.</p>'
         elif hmac.compare_digest(request.form.get("code", "").strip().encode(), passcode().encode()):
+            session.clear()
             session.permanent = True
             session["ok"] = True
             return redirect("/")
         else:
-            _fails.append(now)
+            _fails.append(time.time())
             msg = '<p class="bad">That passcode is not right.</p>'
-    return Response(LOGIN_PAGE.replace("{msg}", msg), headers={"Cache-Control": "no-store"})
+    return Response(LOGIN_PAGE.replace("{head}", "").replace("{body}", PASSCODE_FORM.replace("{msg}", msg)),
+                    headers={"Cache-Control": "no-store"})
+
+
+def verify_google_token(token):
+    """Checks Google's signature, audience and expiry. Returns the token's claims."""
+    from google.auth.transport import requests as google_requests
+    from google.oauth2 import id_token
+    return id_token.verify_oauth2_token(token, google_requests.Request(), GOOGLE_CLIENT_ID)
+
+
+@app.route("/auth/google", methods=["POST"])
+def auth_google():
+    if not google_mode():
+        return json_response({"error": "Google sign-in is not turned on."}, 404)
+    if not request.is_json:                      # a plain form post from another site can't send JSON
+        return json_response({"error": "Bad request."}, 400)
+    if too_many_fails():
+        return json_response({"error": "Too many tries. Wait 15 minutes."}, 429)
+    try:
+        claims = verify_google_token((request.get_json(silent=True) or {}).get("credential", ""))
+    except Exception as e:  # noqa: BLE001
+        print(f"Google sign-in rejected: {e}")
+        _fails.append(time.time())
+        return json_response({"error": "Google sign-in failed. Try again."}, 401)
+    email = (claims.get("email") or "").lower()
+    if not claims.get("email_verified") or email not in ALLOWED_EMAILS:
+        _fails.append(time.time())
+        print(f"Sign-in refused for {email or 'an account with no email'}")
+        return json_response({"error": "This Google account is not allowed here."}, 403)
+    session.clear()
+    session.permanent = True
+    session.update(ok=True, email=email)
+    return json_response({"ok": True})
 
 
 @app.route("/logout")
 def logout():
     session.clear()
-    return redirect("/login")
+    return redirect("/login?out=1")
 
 
 @app.route("/healthz")
@@ -251,6 +347,10 @@ def stock_stats(c, h, l, v, dp):
     dps = [x for x in dp[-20:] if x is not None]
     last_dp = next((x for x in reversed(dp[-5:]) if x is not None), None)
     tv = [c[i] * v[i] for i in range(max(0, len(c) - 20), len(c))]
+    # Average true range over 14 days, as % of price: a typical day's move, used for stop distance.
+    trs = [max(h[i], c[i - 1]) - min(l[i], c[i - 1]) for i in range(max(1, len(c) - 14), len(c))]
+    atr = sum(trs) / len(trs) if trs else None
+    prev_h, prev_l = h[:-1], l[:-1]
     return {
         "r1w": r2(ret(c, 5)), "r1m": r2(ret(c, 21)), "r3m": r2(ret(c, 63)), "r6m": r2(ret(c, 126)),
         "r1y": r2(ret(c, 251)), "r2y": r2(ret(c, 500)),
@@ -261,6 +361,12 @@ def stock_stats(c, h, l, v, dp):
         "avgVol20": r2(sum(v[-21:-1]) / len(v[-21:-1]) if len(v) > 1 else None, 0),
         "turn20": r2(sum(tv) / len(tv) / 1e7 if tv else None, 2),       # ₹ crore a day
         "deliv": r2(last_dp, 1), "deliv20": r2(sum(dps) / len(dps) if dps else None, 1),
+        "r2w": r2(ret(c, 10)),
+        # Swing levels. "p" = the days before the latest one, so "close above hi20p" is a fresh breakout.
+        "hi20": r2(max(h[-20:])), "hi20p": r2(max(prev_h[-20:]) if prev_h else None),
+        "lo20p": r2(min(prev_l[-20:]) if prev_l else None),
+        "hi52p": r2(max(prev_h[-251:]) if prev_h else None),
+        "atr": r2(atr), "atrPct": r2(atr / c[-1] * 100 if atr and c[-1] else None),
         "days": len(c),
     }
 
@@ -298,7 +404,7 @@ def sector_map(fetch=None):
     if time.time() - _sector_cache["at"] < 24 * 3600 and _sector_cache["map"]:
         return _sector_cache["map"]
     fetch = fetch or (lambda name: requests.get(
-        f"https://nsearchives.nseindia.com/content/indices/{name}", timeout=20,
+        f"https://nsearchives.nseindia.com/content/indices/{name}", timeout=8,
         headers={"User-Agent": "Mozilla/5.0", "Accept": "text/csv,*/*"}).text)
     out = {}
     for tag, name in NSE_LISTS:
@@ -346,12 +452,17 @@ class MarketData:
         sql = f"""
         WITH dl AS (
           SELECT ISIN_NUMBER, TRADE_DATE, MAX(DELIV_PER) dp FROM `{DELIVERY}`
-          WHERE TRADE_DATE >= @start AND SERIES IN ('EQ', 'BE', 'BZ') AND ISIN_NUMBER IS NOT NULL GROUP BY 1, 2)
+          WHERE TRADE_DATE >= @start AND SERIES IN ('EQ', 'BE', 'BZ') AND ISIN_NUMBER IS NOT NULL GROUP BY 1, 2),
+        sec AS (
+          SELECT ISIN_NUMBER, ANY_VALUE(SECTOR) sec, ANY_VALUE(INDUSTRY) ind FROM `{SECTORS}`
+          WHERE IS_CURRENT AND ISIN_NUMBER IS NOT NULL GROUP BY 1)
         SELECT p.ISIN_NUMBER isin, p.SYMBOL sym, p.NAME_OF_COMPANY name, p.TRADE_DATE d,
-               p.OPEN o, p.HIGH h, p.LOW l, p.CLOSE c, p.VOLUME v, dl.dp, b.SERIES series, b.KITE_TRADINGSYMBOL ks
+               p.OPEN o, p.HIGH h, p.LOW l, p.CLOSE c, p.VOLUME v, dl.dp, b.SERIES series, b.KITE_TRADINGSYMBOL ks,
+               sec.sec, sec.ind
         FROM `{PRICES}` p
         LEFT JOIN dl USING (ISIN_NUMBER, TRADE_DATE)
         LEFT JOIN `{STOCK_LIST}` b USING (ISIN_NUMBER)
+        LEFT JOIN sec USING (ISIN_NUMBER)
         WHERE p.TRADE_DATE >= @start AND p.CLOSE > 0
         ORDER BY isin, d"""
         job = self._bq().query(sql, job_config=bigquery.QueryJobConfig(
@@ -411,6 +522,9 @@ class MarketData:
         name, name_names = text("name")
         series, series_names = text("series")
         ks, ks_names = text("ks")
+        cols = set(table.column_names)
+        bsec, bsec_names = text("sec") if "sec" in cols else (None, None)
+        bind, bind_names = text("ind") if "ind" in cols else (None, None)
         o, h, l, c, v, dp = (num(x) for x in ("o", "h", "l", "c", "v", "dp"))
         days = table.column("d").to_numpy().astype("datetime64[D]")
         cuts = np.flatnonzero(isin[1:] != isin[:-1]) + 1
@@ -445,8 +559,11 @@ class MarketData:
                     "dp": [r2(x, 1) for x in dpl]}
             k = pick(ks, ks_names, i) or ""
             sec = sectors.get(s, {})
+            # Sector from your stock_sector table (BSE/NSE 4 levels); NSE index lists only as a backup.
+            own_sec = pick(bsec, bsec_names, i) if bsec is not None else None
+            own_ind = pick(bind, bind_names, i) if bind is not None else None
             stocks.append({"s": s, "n": pick(name, name_names, i) or s, "i": pick(isin, isin_names, i),
-                           "sec": sec.get("sec") or "", "ix": sec.get("ix", []),
+                           "sec": own_sec or sec.get("sec") or "", "ind": own_ind or "", "ix": sec.get("ix", []),
                            "se": pick(series, series_names, i) or "", "d": d[-1],
                            "o": r2(oo[-1]), "h": r2(hl[-1]), "l": r2(ll_[-1]), "c": r2(cl[-1]), "v": vl[-1],
                            "p": r2(cl[-2] if len(cl) > 1 else cl[-1]),
@@ -633,7 +750,8 @@ def api_indices():
 def api_status():
     live = LIVE.payload
     return json_response({"asOf": DATA.as_of, "stocks": len(DATA.by_sym), "kite": live.get("ok", False),
-                          "kiteReason": live.get("reason"), "loginUrl": KITE_LOGIN_URL, "open": market_open()})
+                          "kiteReason": live.get("reason"), "loginUrl": KITE_LOGIN_URL, "open": market_open(),
+                          "user": session.get("email")})
 
 
 # ---------------------------------------------------------------------------

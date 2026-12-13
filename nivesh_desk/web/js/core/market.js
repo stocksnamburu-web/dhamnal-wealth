@@ -85,8 +85,13 @@
     const dailyRets = closes.slice(-60).map(function (c, i, a) { return i ? c / a[i - 1] - 1 : 0; }).slice(1);
     const sma20 = P.ind.sma(closes, 20), sma50 = P.ind.sma(closes, 50), sma200 = P.ind.sma(closes, 200);
     const avgVol20 = h.slice(-21, -1).reduce(function (t, x) { return t + x.v; }, 0) / 20;
+    const prev = h.slice(0, -1), maxH = function (a) { return a.length ? Math.max.apply(null, a.map(function (x) { return x.h; })) : null; };
+    const trs = h.slice(-15).map(function (x, i, a) { return i ? Math.max(x.h, a[i - 1].c) - Math.min(x.l, a[i - 1].c) : null; }).slice(1);
+    const atr = trs.length ? trs.reduce(function (t, x) { return t + x; }, 0) / trs.length : null;
     const st = {
-      r1w: ret(h, 5), r1m: ret(h, 21), r3m: ret(h, 63), r6m: ret(h, 126), r1y: ret(h, 251),
+      r1w: ret(h, 5), r2w: ret(h, 10), r1m: ret(h, 21), r3m: ret(h, 63), r6m: ret(h, 126), r1y: ret(h, 251),
+      hi20p: maxH(prev.slice(-20)), lo20p: prev.length ? Math.min.apply(null, prev.slice(-20).map(function (x) { return x.l; })) : null,
+      hi52p: maxH(prev.slice(-251)), atr: atr, atrPct: atr ? atr / last * 100 : null,
       hi52: hi, lo52: lo, fromHigh: (last / hi - 1) * 100, fromLow: (last / lo - 1) * 100,
       rsi: P.ind.rsi(closes, 14), macd: P.ind.macd(closes),
       sma20: sma20[sma20.length - 1], sma50: sma50[sma50.length - 1], sma200: sma200[sma200.length - 1],
@@ -103,7 +108,11 @@
     const x = s.srv, f = s.base ? s.price / s.base : 1;
     const adj = function (r) { return r == null ? null : ((1 + r / 100) * f - 1) * 100; };
     const hi = Math.max(x.hi52 || s.price, s.price), lo = Math.min(x.lo52 || s.price, s.price);
+    // Once live prices start a new day, yesterday (the last day in BigQuery) joins the "previous days" window.
+    const newDay = P.market.asOf && +s.hist[s.hist.length - 1].d > +new Date(P.market.asOf + 'T00:00:00');
     return {
+      r2w: adj(x.r2w), hi20p: newDay ? x.hi20 : x.hi20p, lo20p: x.lo20p, hi52p: newDay ? x.hi52 : x.hi52p,
+      atr: x.atr, atrPct: x.atr ? x.atr / s.price * 100 : x.atrPct,
       r1w: adj(x.r1w), r1m: adj(x.r1m), r3m: adj(x.r3m), r6m: adj(x.r6m), r1y: adj(x.r1y),
       hi52: hi, lo52: lo, fromHigh: (s.price / hi - 1) * 100, fromLow: (s.price / lo - 1) * 100,
       rsi: x.rsi, macd: { line: x.macd, signal: x.macdSig }, sma20: x.sma20, sma50: x.sma50, sma200: x.sma200,
@@ -233,7 +242,7 @@
       const self = this, user = {};
       (P.store.get('userRows', []) || []).forEach(function (u) { user[u[0]] = u; });
       this.stocks = json.stocks.map(function (x) {
-        const s = { sym: x.s, name: x.n, isin: x.i, series: x.se, sector: x.sec || 'Other', ix: x.ix || [], id: slug(x.s),
+        const s = { sym: x.s, name: x.n, isin: x.i, series: x.se, sector: x.sec || 'Other', industry: x.ind || '', ix: x.ix || [], id: slug(x.s),
           mcap: null, pe: null, pb: null, roe: null, dy: null, beta: null, srv: x.st, base: x.c, full: false };
         const u = user[x.s]; // fundamentals the person pasted on "My data"
         if (u) { if (u[2]) s.sector = u[2]; ['mcap', 'pe', 'pb', 'roe', 'dy', 'beta'].forEach(function (k, i) { if (u[i + 4] != null) s[k] = u[i + 4]; }); }

@@ -8,6 +8,7 @@ import pyarrow as pa
 import pytest
 
 os.environ["PORTAL_PASSCODE"] = "test-pass"
+os.environ["PORTAL_SESSION_KEY"] = "test-session-key"
 os.environ["LOCAL_TEST"] = "1"
 import importlib.util, pathlib  # noqa: E402
 spec = importlib.util.spec_from_file_location("nivesh_desk_main", pathlib.Path(__file__).resolve().parents[1] / "nivesh_desk" / "main.py")
@@ -137,3 +138,53 @@ def test_parse_nse_csv(monkeypatch):
     monkeypatch.setitem(main._sector_cache, "at", 0)
     m = main.sector_map(fetch=lambda name: csv_text if name == "ind_nifty50list.csv" else "Company Name,Industry,Symbol\n")
     assert m == {"TCS": {"sec": "Information Technology", "ix": ["N50"]}}
+
+
+def test_sector_from_own_table_wins_over_nse_lists():
+    t = make_table([("INE001", "AAA", 100, 0.002, False), ("INE002", "BBB", 50, -0.001, False)])
+    n = t.num_rows
+    secs = ["Capital Goods" if s == "AAA" else None for s in t.column("sym").to_pylist()]
+    t = t.append_column("sec", pa.array(secs, pa.string())).append_column("ind", pa.array([None] * n, pa.string()))
+    md = main.MarketData(loader=lambda: t, modified=lambda: "v1",
+                         sectors=lambda: {"AAA": {"sec": "Information Technology", "ix": ["N50"]},
+                                          "BBB": {"sec": "Healthcare", "ix": []}})
+    md.ensure()
+    by = {s["s"]: s for s in md.market_json["stocks"]}
+    assert by["AAA"]["sec"] == "Capital Goods" and by["AAA"]["ix"] == ["N50"]
+    assert by["BBB"]["sec"] == "Healthcare"          # no row in your table: NSE list is the backup
+
+
+def test_swing_levels_leave_out_the_latest_day():
+    c = [100.0] * 30 + [110.0]
+    h = [101.0] * 30 + [111.0]
+    l = [99.0] * 30 + [105.0]
+    st = main.stock_stats(c, h, l, [1000] * 31, [50.0] * 31)
+    assert st["hi20p"] == 101.0 and st["hi20"] == 111.0 and st["lo20p"] == 99.0 and st["hi52p"] == 101.0
+    assert st["atr"] > 0 and st["atrPct"] == pytest.approx(st["atr"] / 110 * 100, abs=0.01)
+
+
+def test_google_sign_in_only_lets_in_allowed_accounts(data, monkeypatch):
+    monkeypatch.setattr(main, "DATA", data)
+    monkeypatch.setattr(main, "GOOGLE_CLIENT_ID", "cid.apps.googleusercontent.com")
+    monkeypatch.setattr(main, "ALLOWED_EMAILS", {"me@gmail.com"})
+    main._fails.clear()
+    claims = {}
+    monkeypatch.setattr(main, "verify_google_token", lambda token: claims[token])
+    claims.update(bad={"email": "other@gmail.com", "email_verified": True},
+                  unverified={"email": "me@gmail.com", "email_verified": False},
+                  good={"email": "Me@gmail.com", "email_verified": True})
+    client = main.app.test_client()
+    assert b"accounts.google.com/gsi/client" in client.get("/login").data
+    # The passcode does nothing once Google sign-in is on.
+    client.post("/login", data={"code": "test-pass"})
+    assert client.get("/api/market").status_code == 401
+    assert client.post("/auth/google", data={"credential": "good"}).status_code == 400   # not JSON
+    assert client.post("/auth/google", json={"credential": "bad"}).status_code == 403
+    assert client.post("/auth/google", json={"credential": "unverified"}).status_code == 403
+    assert client.get("/api/market").status_code == 401
+    assert client.post("/auth/google", json={"credential": "good"}).status_code == 200
+    assert client.get("/api/market").status_code == 200
+    assert client.get("/api/status").get_json()["user"] == "me@gmail.com"
+    monkeypatch.setattr(main, "ALLOWED_EMAILS", {"someone-else@gmail.com"})   # taken off the list
+    assert client.get("/api/market").status_code == 401
+    assert client.get("/logout").headers["Location"].endswith("/login?out=1")

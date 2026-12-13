@@ -194,3 +194,4 @@ pre{background:var(--panel2);padding:12px;border-radius:8px;overflow-x:auto;font
   .search{order:2;flex:1 1 160px;width:auto}
   .status{padding-bottom:6px}
 }
+.chips button.on{background:var(--ink);color:var(--bg);border-color:var(--ink)}.chips button.on i{color:inherit;opacity:.75}
