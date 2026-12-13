@@ -1,4 +1,4 @@
-"""Checks on made-up data: no Google or Kite calls. Run: python -m pytest -q tests/test_nivesh_desk.py"""
+"""Checks on made-up data: no Google or Kite calls. Run: python -m pytest -q tests/test_portal.py"""
 import gzip
 import json
 import os
@@ -7,11 +7,10 @@ from datetime import date, datetime, timedelta
 import pyarrow as pa
 import pytest
 
-os.environ["PORTAL_PASSCODE"] = "test-pass"
 os.environ["PORTAL_SESSION_KEY"] = "test-session-key"
 os.environ["LOCAL_TEST"] = "1"
 import importlib.util, pathlib  # noqa: E402
-spec = importlib.util.spec_from_file_location("nivesh_desk_main", pathlib.Path(__file__).resolve().parents[1] / "nivesh_desk" / "main.py")
+spec = importlib.util.spec_from_file_location("portal_main", pathlib.Path(__file__).resolve().parents[1] / "portal" / "main.py")
 main = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(main)
 
@@ -82,14 +81,13 @@ def test_market_hours():
     assert not main.market_open(datetime(2026, 12, 14, 16, 0, tzinfo=ist))
 
 
-def test_passcode_gate(data, monkeypatch):
+def test_pages_need_sign_in(data, monkeypatch):
     monkeypatch.setattr(main, "DATA", data)
-    main._fails.clear()
     client = main.app.test_client()
     assert client.get("/api/market").status_code == 401
     assert client.get("/").status_code == 302
-    assert "not right" in client.post("/login", data={"code": "nope"}).get_data(as_text=True)
-    assert client.post("/login", data={"code": "test-pass"}).status_code == 302
+    with client.session_transaction() as s:
+        s["ok"] = True
     r = client.get("/api/market")
     assert r.status_code == 200 and r.get_json()["count"] == 2
     r = client.get("/api/history/aaa", headers={"Accept-Encoding": "gzip"})
@@ -157,13 +155,13 @@ def test_google_sign_in_only_for_allowed_account(data, monkeypatch):
     client = main.app.test_client()
     page = client.get("/login").get_data(as_text=True)
     assert "client-123" in page and "accounts.google.com/gsi/client" in page
-    post = lambda t, h={"X-Nivesh": "1"}: client.post("/auth/google", json={"credential": t}, headers=h)
+    post = lambda t, h={"X-Portal": "1"}: client.post("/auth/google", json={"credential": t}, headers=h)
     assert post("good", {}).status_code == 400                 # missing the page's own header
     assert post("forged").status_code == 401
     assert post("other").status_code == 403
     assert post("unverified").status_code == 403
     assert client.get("/api/market").status_code == 401
-    assert client.post("/login", data={"code": "test-pass"}).status_code == 200   # passcode is off now
+    assert client.post("/login", data={"code": "x"}).status_code == 405      # no passcode any more
     assert client.get("/api/market").status_code == 401
     assert post("good").get_json() == {"ok": True}
     assert client.get("/api/market").status_code == 200

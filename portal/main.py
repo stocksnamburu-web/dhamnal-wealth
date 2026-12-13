@@ -18,7 +18,6 @@ and once after each cold start, about 140 MB each time, well inside the free 1 T
 
 import gzip
 import hashlib
-import hmac
 import json
 import math
 import os
@@ -85,7 +84,6 @@ def forget_secret(name):
 
 # ---------------------------------------------------------------------------
 # Sign-in: "Sign in with Google", only for the Google accounts in ALLOWED_EMAILS.
-# (If GOOGLE_CLIENT_ID is not set, the older passcode page is used instead.)
 # ---------------------------------------------------------------------------
 
 GOOGLE_CLIENT_ID = os.environ.get("GOOGLE_CLIENT_ID", "").strip()
@@ -94,16 +92,9 @@ _fails = deque()          # times of recent failed sign-ins
 MAX_FAILS, FAIL_WINDOW = 10, 900
 
 
-def passcode():
-    return read_secret("portal-passcode", max_age=3600)
-
-
 def session_key():
     """Key that signs the sign-in cookie. Secret portal-session-key (made by deploy.sh)."""
-    try:
-        return read_secret("portal-session-key", max_age=24 * 3600)
-    except Exception:  # noqa: BLE001  (older setups: derive it from the passcode)
-        return "nivesh-desk|" + passcode()
+    return read_secret("portal-session-key", max_age=24 * 3600)
 
 
 @app.before_request
@@ -136,13 +127,6 @@ button{border:0;background:#06222e;color:#fff;font-weight:600;cursor:pointer}
 .bad{color:#cf2442;opacity:1}
 </style>"""
 
-PASSCODE_PAGE = """<!DOCTYPE html><html lang="en"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1"><title>Dhamnal Wealth</title>""" + LOGIN_STYLE + """
-</head><body><form class="box" method="post" action="/login">
-<h1>Dhamnal Wealth</h1><p>Private. Enter your passcode.</p>{msg}
-<input type="password" name="code" autocomplete="current-password" autofocus aria-label="Passcode" required>
-<button type="submit">Open</button></form></body></html>"""
-
 GOOGLE_PAGE = """<!DOCTYPE html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1"><title>Dhamnal Wealth</title>""" + LOGIN_STYLE + """
 <script src="https://accounts.google.com/gsi/client" async></script></head><body><div class="box">
@@ -153,7 +137,7 @@ GOOGLE_PAGE = """<!DOCTYPE html><html lang="en"><head><meta charset="utf-8">
 <script>
 function signedIn(r) {
   document.getElementById('msg').textContent = 'Checking…';
-  fetch('/auth/google', {method: 'POST', headers: {'Content-Type': 'application/json', 'X-Nivesh': '1'},
+  fetch('/auth/google', {method: 'POST', headers: {'Content-Type': 'application/json', 'X-Portal': '1'},
     body: JSON.stringify({credential: r.credential})})
     .then(function (x) { return x.json(); })
     .then(function (j) { if (j.ok) location.href = '/'; else document.getElementById('msg').textContent = j.error; })
@@ -169,28 +153,17 @@ def verify_google_token(token):
     return id_token.verify_oauth2_token(token, g_requests.Request(), GOOGLE_CLIENT_ID)
 
 
-@app.route("/login", methods=["GET", "POST"])
+@app.route("/login")
 def login():
-    if GOOGLE_CLIENT_ID:
-        page = GOOGLE_PAGE.replace("{client}", GOOGLE_CLIENT_ID).replace("{msg}", "")
-        return Response(page, headers={"Cache-Control": "no-store"})
-    msg = ""
-    if request.method == "POST":
-        if too_many_fails():
-            msg = '<p class="bad">Too many tries. Wait 15 minutes.</p>'
-        elif hmac.compare_digest(request.form.get("code", "").strip().encode(), passcode().encode()):
-            session.permanent = True
-            session["ok"] = True
-            return redirect("/")
-        else:
-            _fails.append(time.time())
-            msg = '<p class="bad">That passcode is not right.</p>'
-    return Response(PASSCODE_PAGE.replace("{msg}", msg), headers={"Cache-Control": "no-store"})
+    if not GOOGLE_CLIENT_ID:
+        return Response("Sign-in is not set up yet. Run portal/deploy.sh with --google (see README).", 503)
+    page = GOOGLE_PAGE.replace("{client}", GOOGLE_CLIENT_ID).replace("{msg}", "")
+    return Response(page, headers={"Cache-Control": "no-store"})
 
 
 @app.route("/auth/google", methods=["POST"])
 def auth_google():
-    if not GOOGLE_CLIENT_ID or request.headers.get("X-Nivesh") != "1":
+    if not GOOGLE_CLIENT_ID or request.headers.get("X-Portal") != "1":
         return json_response({"ok": False, "error": "Google sign-in is not set up."}, 400)
     if too_many_fails():
         return json_response({"ok": False, "error": "Too many tries. Wait 15 minutes."}, 429)
@@ -424,7 +397,7 @@ class MarketData:
         ORDER BY isin, d"""
         job = self._bq().query(sql, job_config=bigquery.QueryJobConfig(
             query_parameters=[bigquery.ScalarQueryParameter("start", "DATE", start)],
-            labels={"app": "nivesh-desk"}))
+            labels={"app": "dhamnal-wealth-portal"}))
         result = job.result()
         try:
             return result.to_arrow(create_bqstorage_client=True)      # fast path (BigQuery Storage API)

@@ -93,9 +93,9 @@ Dataset `dw_kite_market_data`, IST. Reads the stock list base master only, for t
 Weekdays 8 PM IST with a 9 PM retry (in `deploy.sh`, not yet run). Backfill (`?backfill=yes` or `--backfill`)
 goes slowly from 2020-01-01, skips days already stored and carries on if run again.
 
-## Piece 5: Dhamnal Wealth website (folder nivesh_desk), your private market website
+## Piece 5: Dhamnal Wealth website, your private market website
 
-Code: `nivesh_desk/` (own `main.py`, website in `nivesh_desk/web/`). A Moneycontrol/Tickertape-style site for you
+Code: `portal/` (own `main.py`, website in `portal/web/`). A Moneycontrol/Tickertape-style site for you
 only: ticker, markets page (indices, breadth, sectors, movers, volume shockers), sector heatmap, screener for every
 NSE stock, stock pages with 2 years of candles, SMA/RSI/MACD and delivery %, compare, watchlist, holdings, to-dos
 and notes. It only **reads** BigQuery; nothing here writes to your tables.
@@ -117,12 +117,12 @@ and notes. It only **reads** BigQuery; nothing here writes to your tables.
 Google sign-in setup (once, about 5 minutes, in the Google Cloud console for project damnal-wealth):
 1. Google Auth Platform > Get started: app name `Dhamnal Wealth`, your email as support and contact email,
    audience **External**. Then Audience > Test users > add your own Gmail.
-2. Google Auth Platform > Clients > Create client > **Web application**. Under Authorized JavaScript origins add both
-   website addresses that deploy.sh printed. Create, then copy the Client ID (ends in `.apps.googleusercontent.com`).
-3. Cloud Shell: `cd ~/dhamnal-wealth && git pull && bash nivesh_desk/deploy.sh --google PASTE_CLIENT_ID`
+2. Google Auth Platform > Clients > Create client > **Web application**. Under Authorized JavaScript origins add
+   `https://dhamnal-wealth-portal-901355170332.asia-south1.run.app`. Create, then copy the Client ID (ends in `.apps.googleusercontent.com`).
+3. Cloud Shell: `cd ~/dhamnal-wealth && git pull && bash portal/deploy.sh --google PASTE_CLIENT_ID`
 
-After that, updates are just `git pull && bash nivesh_desk/deploy.sh`.
-Test locally on sample data: open `nivesh_desk/web/index.html` in a browser.
+After that, updates are just `git pull && bash portal/deploy.sh`.
+Test locally on sample data: open `portal/web/index.html` in a browser.
 
 ## Piece 6: 1-minute candles every 30 minutes (separate service, not deployed)
 

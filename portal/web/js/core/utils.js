@@ -57,10 +57,10 @@ window.P = window.P || {};
 
   P.store = {
     get: function (k, def) {
-      try { const v = localStorage.getItem('nivesh.' + k); return v == null ? def : JSON.parse(v); } catch (e) { return def; }
+      try { const v = localStorage.getItem('dw.' + k); return v == null ? def : JSON.parse(v); } catch (e) { return def; }
     },
     set: function (k, v) {
-      try { localStorage.setItem('nivesh.' + k, JSON.stringify(v)); } catch (e) { /* storage unavailable */ }
+      try { localStorage.setItem('dw.' + k, JSON.stringify(v)); } catch (e) { /* storage unavailable */ }
     }
   };
 
