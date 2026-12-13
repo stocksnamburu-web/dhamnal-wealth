@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Puts Nivesh Desk (your private market website) on Google Cloud.
+# Puts Dhamnal Wealth (your private market website) on Google Cloud.
 # Run in Cloud Shell, from the repo folder:  bash nivesh_desk/deploy.sh
 # First time: bash nivesh_desk/deploy.sh --google YOUR_CLIENT_ID   (see README, Piece 5)
 # Safe to run again: it updates the site and remembers your sign-in settings.
@@ -14,7 +14,7 @@ echo "=== 1/4 Turning on services and creating the robot account ==="
 gcloud services enable run.googleapis.com cloudbuild.googleapis.com artifactregistry.googleapis.com \
   secretmanager.googleapis.com bigquery.googleapis.com bigquerystorage.googleapis.com
 gcloud iam service-accounts describe "${SA}" >/dev/null 2>&1 || \
-  gcloud iam service-accounts create nivesh-desk-runner --display-name "Nivesh Desk website (read only)"
+  gcloud iam service-accounts create nivesh-desk-runner --display-name "Dhamnal Wealth website (read only)"
 # Read BigQuery only. It can run queries and read tables, never change them.
 for ROLE in roles/bigquery.jobUser roles/bigquery.dataViewer roles/bigquery.readSessionUser; do
   gcloud projects add-iam-policy-binding "${PROJECT}" --member "serviceAccount:${SA}" \

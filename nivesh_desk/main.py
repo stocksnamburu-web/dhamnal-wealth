@@ -1,5 +1,5 @@
 """
-Nivesh Desk server: one small Cloud Run service that
+Dhamnal Wealth server: one small Cloud Run service that
 
   * serves the website in web/ (only after you sign in with your Google account),
   * reads your BigQuery prices and delivery data and hands them to the pages (/api/...),
@@ -137,16 +137,16 @@ button{border:0;background:#06222e;color:#fff;font-weight:600;cursor:pointer}
 </style>"""
 
 PASSCODE_PAGE = """<!DOCTYPE html><html lang="en"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1"><title>Nivesh Desk</title>""" + LOGIN_STYLE + """
+<meta name="viewport" content="width=device-width, initial-scale=1"><title>Dhamnal Wealth</title>""" + LOGIN_STYLE + """
 </head><body><form class="box" method="post" action="/login">
-<h1>Nivesh Desk</h1><p>Private. Enter your passcode.</p>{msg}
+<h1>Dhamnal Wealth</h1><p>Private. Enter your passcode.</p>{msg}
 <input type="password" name="code" autocomplete="current-password" autofocus aria-label="Passcode" required>
 <button type="submit">Open</button></form></body></html>"""
 
 GOOGLE_PAGE = """<!DOCTYPE html><html lang="en"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1"><title>Nivesh Desk</title>""" + LOGIN_STYLE + """
+<meta name="viewport" content="width=device-width, initial-scale=1"><title>Dhamnal Wealth</title>""" + LOGIN_STYLE + """
 <script src="https://accounts.google.com/gsi/client" async></script></head><body><div class="box">
-<h1>Nivesh Desk</h1><p>Private. Sign in with your Google account.</p>
+<h1>Dhamnal Wealth</h1><p>Private. Sign in with your Google account.</p>
 <div id="g_id_onload" data-client_id="{client}" data-callback="signedIn" data-auto_prompt="true" data-itp_support="true"></div>
 <div class="g_id_signin" data-type="standard" data-size="large" data-theme="outline" data-text="signin_with" data-width="284"></div>
 <p class="bad" id="msg" role="status">{msg}</p></div>

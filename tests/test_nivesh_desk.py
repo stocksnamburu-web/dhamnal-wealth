@@ -95,7 +95,7 @@ def test_passcode_gate(data, monkeypatch):
     r = client.get("/api/history/aaa", headers={"Accept-Encoding": "gzip"})
     assert r.headers["Content-Encoding"] == "gzip" and json.loads(gzip.decompress(r.data))["c"]
     assert client.get("/api/history/zzz").status_code == 404
-    assert b"Nivesh Desk" in client.get("/").data
+    assert b"Dhamnal Wealth" in client.get("/").data
 
 
 class FakeKite:

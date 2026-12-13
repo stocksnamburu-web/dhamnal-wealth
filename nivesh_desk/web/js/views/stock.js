@@ -48,7 +48,7 @@
       const real = s.pe == null;
       const tech = M.technicalView(s);
       const notes = P.store.get('notes', {});
-      document.title = s.sym + ' · Nivesh Desk';
+      document.title = s.sym + ' · Dhamnal Wealth';
 
       root.innerHTML =
         '<div class="shead"><div><div class="ctrls"><span class="tag">' + P.esc(s.sector) + '</span><span class="tag">NSE: ' + P.esc(s.sym) + '</span></div>' +
