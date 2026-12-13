@@ -34,20 +34,39 @@
     return '<svg viewBox="0 0 100 30" preserveAspectRatio="none" aria-hidden="true"><polyline points="' + pts + '" style="fill:none;stroke:' + col + ';stroke-width:1.6" vector-effect="non-scaling-stroke"/></svg>';
   };
 
-  // opts: {hist:[{d,o,h,l,c,v}], type:'line'|'candle', volume:bool, overlays:[{values,color,label}], decimals}
+  // opts: {hist:[{d,o,h,l,c,v}], type:'line'|'candle', volume:bool, overlays:[{values,color,label}], decimals,
+  //        show: how many of the latest bars to show first}. Zoom: mouse wheel, pinch, or the − / + buttons.
+  //        Pan: drag left/right. Double-click or Reset goes back to the starting view.
   C.price = function (fig, o) {
-    fig.innerHTML = '<svg role="img" aria-label="Price chart"></svg><div class="tip"></div>';
+    fig.innerHTML = '<svg role="img" aria-label="Price chart. Scroll or pinch to zoom, drag to move."></svg><div class="tip"></div>' +
+      '<div class="zoomctl"><button type="button" data-z="out" aria-label="Zoom out">−</button><button type="button" data-z="in" aria-label="Zoom in">+</button><button type="button" data-z="reset">Reset</button></div>';
     const svg = fig.querySelector('svg'), tip = fig.querySelector('.tip');
+    const full = o.hist, N = full.length, MIN = Math.min(N, 10);
+    const startShow = Math.max(MIN, Math.min(N, o.show || N));
+    let a = N - startShow, b = N;                       // visible bars are full[a..b)
     let L = null;
+    function setView(na, nb) {
+      let w = Math.round(Math.max(MIN, Math.min(N, nb - na)));
+      na = Math.round(na); if (na < 0) na = 0; if (na + w > N) na = N - w;
+      if (na === a && na + w === b) return;
+      a = na; b = na + w; draw();
+    }
+    // Zoom by factor f (<1 = in) keeping the bar under fx (0..1 across the plot) in place.
+    function zoom(f, fx) {
+      const w = b - a, nw = Math.max(MIN, Math.min(N, w * f));
+      const anchor = a + w * (fx == null ? 1 : fx);
+      setView(anchor - nw * (fx == null ? 1 : fx), anchor - nw * (fx == null ? 1 : fx) + nw);
+    }
     function draw() {
       const W = svg.clientWidth, H = svg.clientHeight; if (!W || !H) return;
-      const data = o.hist, n = data.length, narrow = W < 520;
+      const data = full.slice(a, b), n = data.length, narrow = W < 520;
+      const ovs = (o.overlays || []).map(function (ov) { return Object.assign({}, ov, { values: ov.values.slice(a, b) }); });
       const padL = 6, padR = narrow ? 46 : 62, padT = 10, padB = 24;
       const volH = o.volume ? Math.round(H * 0.17) : 0, gap = volH ? 8 : 0;
       const ph = H - padT - padB - volH - gap;
       let lo = Infinity, hi = -Infinity;
       data.forEach(function (x) { lo = Math.min(lo, o.type === 'candle' ? x.l : x.c); hi = Math.max(hi, o.type === 'candle' ? x.h : x.c); });
-      (o.overlays || []).forEach(function (ov) { ov.values.forEach(function (v) { if (v != null) { lo = Math.min(lo, v); hi = Math.max(hi, v); } }); });
+      ovs.forEach(function (ov) { ov.values.forEach(function (v) { if (v != null) { lo = Math.min(lo, v); hi = Math.max(hi, v); } }); });
       const pad = (hi - lo) * 0.06 || 1; lo -= pad; hi += pad;
       const step = (W - padL - padR) / n;
       const x = function (i) { return padL + (i + 0.5) * step; };
@@ -76,7 +95,7 @@
         s += '<path d="M' + pts.join('L') + 'L' + x(n - 1) + ',' + (padT + ph) + 'L' + x(0) + ',' + (padT + ph) + 'Z" style="fill:' + col + ';opacity:.09"/>';
         s += '<path d="M' + pts.join('L') + '" style="fill:none;stroke:' + col + ';stroke-width:2"/>';
       }
-      (o.overlays || []).forEach(function (ov) {
+      ovs.forEach(function (ov) {
         let d = '', started = false;
         ov.values.forEach(function (v, i) { if (v == null) return; d += (started ? 'L' : 'M') + x(i).toFixed(1) + ',' + y(v).toFixed(1); started = true; });
         s += '<path d="' + d + '" style="fill:none;stroke:' + ov.color + ';stroke-width:1.5;stroke-dasharray:' + (ov.dash || 'none') + '"/>';
@@ -90,20 +109,60 @@
         });
       }
       // last price marker
-      const ly = y(data[n - 1].c);
+      const ly = y(full[N - 1].c);                     // latest price, even when looking at older days
       s += '<line x1="' + padL + '" x2="' + (W - padR) + '" y1="' + ly + '" y2="' + ly + '" style="stroke:var(--accent);stroke-dasharray:3 3"/>';
       s += '<rect x="' + (W - padR + 2) + '" y="' + (ly - 9) + '" width="' + (padR - 2) + '" height="18" rx="4" style="fill:var(--accent)"/>';
-      s += '<text x="' + (W - padR + 6) + '" y="' + (ly + 4) + '" style="fill:#fff;font-weight:600">' + shortNum(data[n - 1].c) + '</text>';
+      s += '<text x="' + (W - padR + 6) + '" y="' + (ly + 4) + '" style="fill:#fff;font-weight:600">' + shortNum(full[N - 1].c) + '</text>';
       s += '<line class="xh" x1="0" x2="0" y1="' + padT + '" y2="' + (H - padB) + '" style="stroke:var(--mute);stroke-dasharray:2 3;display:none"/>';
       svg.innerHTML = s;
-      L = { x: x, step: step, padL: padL, W: W, n: n };
+      L = { x: x, step: step, padL: padL, padR: padR, W: W, n: n };
+      fig.querySelector('[data-z="reset"]').hidden = a === N - startShow && b === N;
     }
+    function frac(clientX) {
+      const r = svg.getBoundingClientRect();
+      return L ? Math.max(0, Math.min(1, (clientX - r.left - L.padL) / (L.W - L.padL - L.padR))) : 1;
+    }
+    // Mouse wheel / trackpad: zoom around the pointer; sideways swipe pans.
+    svg.addEventListener('wheel', function (e) {
+      e.preventDefault();
+      if (Math.abs(e.deltaX) > Math.abs(e.deltaY)) { const w = b - a; setView(a + e.deltaX / 40 * Math.max(1, w / 60), b + e.deltaX / 40 * Math.max(1, w / 60)); return; }
+      zoom(Math.exp(e.deltaY * 0.0015), frac(e.clientX));
+    }, { passive: false });
+    // Drag to pan (mouse or one finger); two fingers pinch to zoom.
+    const pts = new Map(); let drag = null, pinch = null;
+    svg.style.touchAction = 'pan-y';
+    svg.addEventListener('pointerdown', function (e) {
+      pts.set(e.pointerId, e.clientX); svg.setPointerCapture(e.pointerId);
+      if (pts.size === 1) drag = { x: e.clientX, a: a, b: b };
+      if (pts.size === 2) { const xs = Array.from(pts.values()); pinch = { dist: Math.abs(xs[0] - xs[1]) || 1, a: a, b: b, fx: frac((xs[0] + xs[1]) / 2) }; drag = null; }
+    });
+    svg.addEventListener('pointermove', function (e) {
+      if (!pts.has(e.pointerId)) return;
+      pts.set(e.pointerId, e.clientX);
+      if (pinch && pts.size === 2) {
+        const xs = Array.from(pts.values()), d = Math.abs(xs[0] - xs[1]) || 1;
+        const w0 = pinch.b - pinch.a, nw = Math.max(MIN, Math.min(N, w0 * pinch.dist / d));
+        const anchor = pinch.a + w0 * pinch.fx;
+        setView(anchor - nw * pinch.fx, anchor - nw * pinch.fx + nw);
+      } else if (drag && L) {
+        const shift = (drag.x - e.clientX) / L.step;
+        setView(drag.a + shift, drag.b + shift);
+        tip.style.display = 'none';
+      }
+    });
+    const up = function (e) { pts.delete(e.pointerId); if (pts.size < 2) pinch = null; if (!pts.size) drag = null; };
+    svg.addEventListener('pointerup', up); svg.addEventListener('pointercancel', up);
+    svg.addEventListener('dblclick', function () { setView(N - startShow, N); });
+    fig.querySelector('.zoomctl').addEventListener('click', function (e) {
+      const z = e.target.closest('[data-z]'); if (!z) return;
+      if (z.dataset.z === 'in') zoom(0.67); else if (z.dataset.z === 'out') zoom(1.5); else setView(N - startShow, N);
+    });
     svg.addEventListener('mousemove', function (e) {
       if (!L) return;
       const r = svg.getBoundingClientRect(), mx = e.clientX - r.left;
       const i = Math.max(0, Math.min(L.n - 1, Math.floor((mx - L.padL) / L.step)));
-      const d = o.hist[i], dp = o.decimals == null ? 2 : o.decimals;
-      const prev = i ? o.hist[i - 1].c : d.o, ch = (d.c / prev - 1) * 100;
+      const d = full[a + i], dp = o.decimals == null ? 2 : o.decimals;
+      const prev = a + i ? full[a + i - 1].c : d.o, ch = (d.c / prev - 1) * 100;
       tip.innerHTML = '<b>' + P.esc(P.dateStr(d.d, true)) + '</b><br>O ' + P.fmt(d.o, dp) + ' H ' + P.fmt(d.h, dp) + '<br>L ' + P.fmt(d.l, dp) + ' C ' + P.fmt(d.c, dp) + ' <span style="color:' + (ch >= 0 ? '#3fd89a' : '#ff7088') + '">' + P.pct(ch) + '</span>' + (o.volume ? '<br>Vol ' + P.vol(d.v) : '');
       tip.style.display = 'block';
       const tx = L.x(i);

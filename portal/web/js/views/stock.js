@@ -8,9 +8,10 @@
     const n = Math.min(st8.range, s.hist.length);
     const closes = s.hist.map(function (h) { return h.c; });
     const ov = [];
-    if (st8.sma20) ov.push({ values: P.ind.sma(closes, 20).slice(-n), color: '#2f8fd8' });
-    if (st8.sma50) ov.push({ values: P.ind.sma(closes, 50).slice(-n), color: 'var(--accent)' });
-    P.chart.price(root.querySelector('#stFig'), { hist: s.hist.slice(-n), type: st8.type, volume: st8.vol, overlays: ov });
+    if (st8.sma20) ov.push({ values: P.ind.sma(closes, 20), color: '#2f8fd8' });
+    if (st8.sma50) ov.push({ values: P.ind.sma(closes, 50), color: 'var(--accent)' });
+    // Whole history goes in; the range buttons pick the starting zoom, then scroll/pinch/drag to explore.
+    P.chart.price(root.querySelector('#stFig'), { hist: s.hist, show: n, type: st8.type, volume: st8.vol, overlays: ov });
     root.querySelectorAll('#stCtl [data-r]').forEach(function (b) { b.classList.toggle('on', +b.dataset.r === st8.range); });
     root.querySelectorAll('#stCtl [data-t]').forEach(function (b) { b.classList.toggle('on', b.dataset.t === st8.type); });
     root.querySelectorAll('#stCtl [data-o]').forEach(function (b) { b.classList.toggle('on', !!st8[b.dataset.o]); });

@@ -48,8 +48,8 @@
     root.querySelector('#mainHead').innerHTML = '<div><h2>' + P.esc(ix.name) + '</h2><div class="mute small">' + RANGES.find(function (r) { return r[1] === state.range; })[0] + ' change <b class="' + P.cls(chg) + '">' + P.pct(chg) + '</b> · range ' + P.fmt(Math.min.apply(null, hist.map(function (h) { return h.l; }))) + ' to ' + P.fmt(Math.max.apply(null, hist.map(function (h) { return h.h; }))) + '</div></div>' +
       '<div class="seg" id="rangeSeg">' + RANGES.map(function (r) { return '<button type="button" data-r="' + r[1] + '" class="' + (r[1] === state.range ? 'on' : '') + '">' + r[0] + '</button>'; }).join('') + '</div>';
     const closes = ix.hist.map(function (h) { return h.c; });
-    const s50 = P.ind.sma(closes, 50).slice(-state.range);
-    P.chart.price(root.querySelector('#mainFig'), { hist: hist, type: state.range <= 63 ? 'candle' : 'line', overlays: [{ values: s50, color: 'var(--accent)', dash: '5 4' }] });
+    const s50 = P.ind.sma(closes, 50);
+    P.chart.price(root.querySelector('#mainFig'), { hist: ix.hist, show: state.range, type: state.range <= 63 ? 'candle' : 'line', overlays: [{ values: s50, color: 'var(--accent)', dash: '5 4' }] });
   }
 
   function breadth(M) {
