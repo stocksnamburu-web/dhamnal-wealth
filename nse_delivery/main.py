@@ -18,7 +18,9 @@ still stored, with ISIN_NUMBER empty.
 
 Daily run (weekdays 8 PM IST, again at 9 PM in case the file was late):
   skips weekends and days already stored; no file yet = try again later
-  (NSE publishes no file on trading holidays).
+  (NSE publishes no file on trading holidays). A file whose own date
+  (DATE1 column) is not the day asked for is ignored, so a holiday never
+  gets a copy of another day's data.
 Backfill: every weekday from 2020-01-01, slowly, skipping days already stored.
   Safe to stop and run again: it carries on where it stopped.
 """
@@ -118,6 +120,20 @@ def download(day, session=None):
             continue
         if r.status_code == 200 and r.content and b"SYMBOL" in r.content[:200].upper():
             return r.content.decode("utf-8-sig", errors="replace")
+    return None
+
+
+def file_date(text):
+    """The trading date written inside the file (DATE1 column, e.g. 08-Dec-2026),
+    or None if the file has no such column."""
+    reader = csv.reader(io.StringIO(text))
+    header = [h.strip().upper().replace(" ", "_") for h in next(reader, [])]
+    if "DATE1" not in header:
+        return None
+    i = header.index("DATE1")
+    for row in reader:
+        if i < len(row) and row[i].strip():
+            return datetime.strptime(row[i].strip(), "%d-%b-%Y").date()
     return None
 
 
@@ -306,6 +322,11 @@ def run(start, end, client=None, pause=PAUSE_SECONDS, fetch=download):
     batch, added, loaded, missing = [], 0, 0, []
     for i, day in enumerate(todo, 1):
         text = fetch(day)
+        inside = file_date(text) if text is not None else None
+        if text is not None and inside != day:
+            # NSE sometimes hands back another day's file (e.g. on a holiday).
+            print(f"  {day}: NSE sent the file for {inside}, not this day; skipped")
+            text = None
         if text is None:
             missing.append(day)  # holiday, or not published yet
         else:
