@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# NOT YET APPROVED TO RUN: to be used once the full Kite price history is loaded.
 # Puts the NSE delivery job in Google Cloud and schedules it weekdays 8 PM and 9 PM IST.
+# The one-time history load from 2020 is separate: bash nse_delivery/backfill_job.sh
 # Run in Cloud Shell, from the repo folder:  bash nse_delivery/deploy.sh
 set -euo pipefail
 PROJECT="damnal-wealth"; REGION="asia-south1"; SERVICE="nse-delivery"
@@ -21,9 +21,11 @@ gcloud projects add-iam-policy-binding "${PROJECT}" \
   --member "serviceAccount:${PROJECT_NUMBER}-compute@developer.gserviceaccount.com" \
   --role roles/run.builder --condition=None >/dev/null
 
-gcloud run deploy "${SERVICE}" --source . --region "${REGION}" --service-account "${SA}" \
-  --no-allow-unauthenticated --max-instances 1 --memory 1Gi --timeout 3600 \
-  --set-env-vars "GCP_PROJECT=${PROJECT},BQ_LOCATION=${REGION}"
+DEPLOY_ARGS=(--source . --region "${REGION}" --service-account "${SA}"
+  --no-allow-unauthenticated --max-instances 1 --memory 1Gi --timeout 3600
+  --set-env-vars "GCP_PROJECT=${PROJECT},BQ_LOCATION=${REGION}")
+gcloud run deploy "${SERVICE}" "${DEPLOY_ARGS[@]}" --clear-base-image || \
+  gcloud run deploy "${SERVICE}" "${DEPLOY_ARGS[@]}"
 gcloud run services add-iam-policy-binding "${SERVICE}" --region "${REGION}" \
   --member "serviceAccount:${SA}" --role roles/run.invoker >/dev/null
 URL="$(gcloud run services describe "${SERVICE}" --region "${REGION}" --format='value(status.url)')"
