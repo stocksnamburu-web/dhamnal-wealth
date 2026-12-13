@@ -92,3 +92,27 @@ Dataset `dw_kite_market_data`, IST. Reads the stock list base master only, for t
 
 Weekdays 8 PM IST with a 9 PM retry (in `deploy.sh`, not yet run). Backfill (`?backfill=yes` or `--backfill`)
 goes slowly from 2020-01-01, skips days already stored and carries on if run again.
+
+## Piece 5: Nivesh Desk, your private market website
+
+Code: `nivesh_desk/` (own `main.py`, website in `nivesh_desk/web/`). A Moneycontrol/Tickertape-style site for you
+only: ticker, markets page (indices, breadth, sectors, movers, volume shockers), sector heatmap, screener for every
+NSE stock, stock pages with 2 years of candles, SMA/RSI/MACD and delivery %, compare, watchlist, holdings, to-dos
+and notes. It only **reads** BigQuery; nothing here writes to your tables.
+
+| Data | From |
+|---|---|
+| Daily prices, 2 years | `stocks_daily_price_adjusted` (re-read when the table changes, about 140 MB a time) |
+| Delivery % | `stocks_daily_delivery_master` |
+| Stock list, Kite symbols | `stocks_nse_kite_base_master` |
+| Sectors, Nifty 50/500 membership | NSE's public index lists, refreshed daily |
+| Live prices and index levels | Kite quotes every 15 seconds in market hours (needs the day's Kite login) |
+
+- Private: one Cloud Run service, opened with a passcode (secret `portal-passcode`, kept 30 days per device).
+- Without the day's Kite login it shows the latest closing prices and a "Log in to Kite" link.
+- Holdings, to-dos, notes and watchlist are saved in your browser (My desk > Download backup to move them).
+- Costs: scales to zero when unused; BigQuery reads stay well inside the free 1 TB a month.
+
+Setup (once, in Cloud Shell): `git pull && bash nivesh_desk/deploy.sh`. It asks you to choose a passcode and prints
+the website address. Run it again after updates. New passcode: `bash nivesh_desk/deploy.sh --new-passcode`.
+Test locally on sample data: open `nivesh_desk/web/index.html` in a browser.
