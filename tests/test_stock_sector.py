@@ -74,3 +74,20 @@ def test_read_file(tmp_path):
     p.write_text("ISIN,Macro_Sector,Sector,Industry,Basic_Industry\nINE467B01029,IT,IT,Svc,Soft\n,,,,\n")
     assert sec.read_file(p) == {"INE467B01029": {"MACRO_SECTOR": "IT", "SECTOR": "IT",
                                                  "INDUSTRY": "Svc", "BASIC_INDUSTRY": "Soft"}}
+
+
+def test_mac_script_parse_and_resume(tmp_path):
+    import importlib.util
+    import pathlib
+    spec = importlib.util.spec_from_file_location(
+        "nse_csv", pathlib.Path(__file__).resolve().parents[1] / "stock_sector" / "nse_sector_to_csv.py")
+    m = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(m)
+    assert m.parse({"industryInfo": {"macro": "Energy", "basicIndustry": "Oil Exploration"}}) == {
+        "MACRO_SECTOR": "Energy", "SECTOR": "", "INDUSTRY": "", "BASIC_INDUSTRY": "Oil Exploration"}
+    assert m.parse({}) is None
+    f = tmp_path / "s.csv"
+    f.write_text("ISIN_NUMBER,SYMBOL,MACRO_SECTOR,SECTOR,INDUSTRY,BASIC_INDUSTRY\nINE1,A,x,x,x,x\n")
+    assert m.already_done(str(f)) == {"INE1"}
+    # its output loads with the cloud job's file reader (empty levels become empty)
+    assert sec.read_file(f)["INE1"]["SECTOR"] == "x"

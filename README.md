@@ -159,9 +159,14 @@ IS_CURRENT, SOURCE, LOAD_TIMESTAMP.
 - A stock's first classification is valid from 1900-01-01, so all its history gets a sector.
 - If NSE reclassifies a stock, the old row is closed the day before and a new row starts.
 - Stocks NSE doesn't classify, or that fail, keep their last known row. If fewer than half come back,
-  nothing is saved (NSE may be blocking Google Cloud); fallback:
-  `python stock_sector/main.py load-file sectors.csv` (columns ISIN_NUMBER, MACRO_SECTOR, SECTOR, INDUSTRY,
-  BASIC_INDUSTRY).
+  nothing is saved.
+- **NSE blocks Google Cloud** (confirmed on the first run, 403 for every stock), so the monthly Cloud job is
+  paused and the refresh is done from your own computer:
+  1. On your Mac: `python3 nse_sector_to_csv.py` (standard library only, about 40 minutes; writes
+     `sectors.csv`; re-run to resume). Test first with `python3 nse_sector_to_csv.py TCS RELIANCE INFY`.
+  2. Upload `sectors.csv` to Cloud Shell, then in the repo folder:
+     `pip3 install --user -q google-cloud-bigquery && python3 stock_sector/main.py load-file ~/sectors.csv`.
+     This also (re)makes the sector views. Classifications change rarely; once a quarter is enough.
 
 Views with the 4 sector columns added (sector that applied on each row's date; no sector = UNCLASSIFIED):
 `stocks_daily_price_with_sector`, `stocks_daily_price_adjusted_with_sector`,

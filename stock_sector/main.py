@@ -31,9 +31,11 @@ UNCLASSIFIED rather than dropping out.
 
 SOURCE: NSE's stock quote data (www.nseindia.com/api/quote-equity), one call per
 stock, about 1 a second (about 45 minutes for all stocks).
-FALLBACK if NSE blocks Google Cloud: download the sector list yourself and run
-  python stock_sector/main.py load-file sectors.csv
-with columns ISIN_NUMBER, MACRO_SECTOR, SECTOR, INDUSTRY, BASIC_INDUSTRY.
+FALLBACK (NSE blocks Google Cloud, so this is the normal route): on your own
+computer run  python3 nse_sector_to_csv.py  (standard library only; writes
+sectors.csv), upload it to Cloud Shell, then
+  python3 stock_sector/main.py load-file ~/sectors.csv
+Columns: ISIN_NUMBER, MACRO_SECTOR, SECTOR, INDUSTRY, BASIC_INDUSTRY (SYMBOL optional).
 
 Test mode: python stock_sector/main.py refresh --symbols TCS,RELIANCE,INFY
 """
@@ -313,7 +315,8 @@ def run_refresh(symbols=None, nse=None, client=None):
     if stocks and len(found) < len(stocks) * MIN_CLASSIFIED:
         raise RuntimeError(
             f"Only {len(found)} of {len(stocks)} stocks came back classified ({len(failed)} failed). "
-            "NSE may be blocking Google Cloud. Nothing was saved. Use the load-file fallback.")
+            "NSE may be blocking Google Cloud. Nothing was saved. Use the fallback: run "
+            "stock_sector/nse_sector_to_csv.py on your own computer, then load-file the CSV.")
     msg = apply(client, found, len(stocks), "NSE_QUOTE", load_ts.date(), load_ts)
     made, _ = make_views(client)
     msg = (f"Sector refresh: {msg} Not classified by NSE: {len(unclassified)}. "
