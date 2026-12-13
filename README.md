@@ -92,3 +92,31 @@ Dataset `dw_kite_market_data`, IST. Reads the stock list base master only, for t
 
 Weekdays 8 PM IST with a 9 PM retry (in `deploy.sh`, not yet run). Backfill (`?backfill=yes` or `--backfill`)
 goes slowly from 2020-01-01, skips days already stored and carries on if run again.
+
+## Piece 5: 1-minute candles every 30 minutes (separate service, not deployed)
+
+Code: `market_data/intraday.py`, deployed as its own Cloud Run service `kite-intraday-1min` (same code
+folder as market data, so a 15 to 20 minute pull never holds up the 4 daily snapshots). Dataset
+**`dw_kite_market_data`**, all IST, raw (unadjusted) prices, Kite's official candles.
+
+| Table / view | Kept how |
+|---|---|
+| `stocks_intraday_1min_today` | Today so far. Each pull (09:45, 10:15 ... 15:15) replaces each stock's rows for today with candles from 09:15 to the last finished minute |
+| `stocks_intraday_1min_master` | Append only, written only by the 15:45 end-of-day step (and the one-off backfill). Key TRADE_DATE + CANDLE_TIME + ISIN_NUMBER. Partitioned by day; days older than 1 year drop off automatically |
+| `stocks_intraday_1min_all` (view) | Master plus today, in one place |
+| `stocks_intraday_2min`, `stocks_intraday_5min` (views) | Built from the 1-minute data, buckets counted from 09:15 |
+
+Columns: TRADE_DATE, CANDLE_TIME, ISIN_NUMBER, SYMBOL, KITE_INSTRUMENT_TOKEN, OPEN, HIGH, LOW, CLOSE,
+VOLUME, CANDLE_SOURCE, LOAD_TIMESTAMP.
+
+End of day (15:45): a last full pull, then checks on each day in the today table (times 09:15 to 15:29,
+no empty/zero/negative prices, high not below low, volume not negative, at least half the stock list
+present). Only if they pass is the day added to the master and cleared from the today table, in one
+transaction. If a check fails, nothing moves and the scheduler shows the run as failed; re-running is safe.
+
+Kite limits: 3 candle calls a second, so one pull of all ~2,650 stocks takes about 15 minutes.
+
+- Deploy and switch on schedules: `bash market_data/intraday_deploy.sh`
+- One-off backfill (Cloud Run job, outside market hours): `bash market_data/intraday_backfill_job.sh 30`
+  (or `365` for a year; it first checks Kite has minute data that far back)
+- Test: `python market_data/intraday.py pull --symbols TCS,RELIANCE,INFY`
