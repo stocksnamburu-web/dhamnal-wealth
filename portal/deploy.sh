@@ -59,9 +59,17 @@ done
 KITE_LOGIN_URL="$(gcloud run services describe kite-login --region "${REGION}" --format='value(status.url)' 2>/dev/null || true)"
 
 echo "=== 3/4 Building and deploying (3 to 5 minutes) ==="
+ENV_FILE="$(mktemp)"
+trap 'rm -f "${ENV_FILE}"' EXIT
+cat > "${ENV_FILE}" <<ENVEOF
+GCP_PROJECT: "${PROJECT}"
+KITE_LOGIN_URL: "${KITE_LOGIN_URL}"
+GOOGLE_CLIENT_ID: "${CLIENT_ID}"
+ALLOWED_EMAILS: "${ALLOWED}"
+ENVEOF
 gcloud run deploy "${SERVICE}" --source . --region "${REGION}" --service-account "${SA}" \
   --allow-unauthenticated --min-instances 0 --max-instances 1 --memory 1Gi --cpu 1 --timeout 300 \
-  --update-env-vars "^@^GCP_PROJECT=${PROJECT}@KITE_LOGIN_URL=${KITE_LOGIN_URL}@GOOGLE_CLIENT_ID=${CLIENT_ID}@ALLOWED_EMAILS=${ALLOWED}"
+  --env-vars-file "${ENV_FILE}"
 
 URL="https://${SERVICE}-${PROJECT_NUMBER}.${REGION}.run.app"
 echo
