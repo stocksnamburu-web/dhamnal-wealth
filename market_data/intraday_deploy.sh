@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Puts the 1-minute candle service in Google Cloud and switches on its schedules
 # (India time, Monday to Friday; weekends and NSE holidays are skipped by the job).
-#   Pulls of today's candles: 09:45, 10:15, 10:45 ... 15:15 (every 30 minutes)
-#   End of day (check, then move to the master): 15:45
+#   Pulls of today's candles: 09:45, 10:15, 10:45 ... 15:15 (every 30 minutes),
+#                             plus a last full-day pull at 15:45 after the close
+#   Next-morning move (check yesterday, then append it to the master): 09:00
 # It is its own service (kite-intraday-1min), so a 15 to 20 minute pull never
 # holds up the 4 daily snapshots. Uses the same robot account as market data.
 # Run in Cloud Shell, from the repo folder, after market_data/deploy.sh has been
@@ -34,8 +35,8 @@ job() {  # job NAME CRON PATH
 }
 job intraday-1min-pull-0945 "45 9 * * 1-5"        "/pull"
 job intraday-1min-pull      "15,45 10-14 * * 1-5" "/pull"
-job intraday-1min-pull-1515 "15 15 * * 1-5"       "/pull"
-job intraday-1min-close     "45 15 * * 1-5"       "/close"
+job intraday-1min-pull-15   "15,45 15 * * 1-5"    "/pull"
+job intraday-1min-move      "0 9 * * 1-5"         "/move"
 
 echo
 echo "=== 3/3 Done. Service: ${URL} ==="

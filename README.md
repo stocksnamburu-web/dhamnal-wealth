@@ -101,18 +101,19 @@ folder as market data, so a 15 to 20 minute pull never holds up the 4 daily snap
 
 | Table / view | Kept how |
 |---|---|
-| `stocks_intraday_1min_today` | Today so far. Each pull (09:45, 10:15 ... 15:15) replaces each stock's rows for today with candles from 09:15 to the last finished minute |
-| `stocks_intraday_1min_master` | Append only, written only by the 15:45 end-of-day step (and the one-off backfill). Key TRADE_DATE + CANDLE_TIME + ISIN_NUMBER. Partitioned by day; days older than 1 year drop off automatically |
+| `stocks_intraday_1min_today` | Today's candles. Each pull (09:45, 10:15 ... 15:15, plus a last full-day pull at 15:45) replaces each stock's rows for today with candles from 09:15 to the last finished minute. The day stays here overnight |
+| `stocks_intraday_1min_master` | Append only. Today's data is never written here: each day is appended the NEXT morning at 09:00 (and the one-off backfill fills past days). Key TRADE_DATE + CANDLE_TIME + ISIN_NUMBER. Partitioned by day; days older than 1 year drop off automatically |
 | `stocks_intraday_1min_all` (view) | Master plus today, in one place |
 | `stocks_intraday_2min`, `stocks_intraday_5min` (views) | Built from the 1-minute data, buckets counted from 09:15 |
 
 Columns: TRADE_DATE, CANDLE_TIME, ISIN_NUMBER, SYMBOL, KITE_INSTRUMENT_TOKEN, OPEN, HIGH, LOW, CLOSE,
 VOLUME, CANDLE_SOURCE, LOAD_TIMESTAMP.
 
-End of day (15:45): a last full pull, then checks on each day in the today table (times 09:15 to 15:29,
-no empty/zero/negative prices, high not below low, volume not negative, at least half the stock list
-present). Only if they pass is the day added to the master and cleared from the today table, in one
-transaction. If a check fails, nothing moves and the scheduler shows the run as failed; re-running is safe.
+Next-morning move (09:00 IST weekdays, no Kite login needed): checks each PAST day in the today table
+(times 09:15 to 15:29, no empty/zero/negative prices, high not below low, volume not negative, at least
+half the stock list present). Only if they pass is that day added to the master and cleared from the today
+table, in one transaction. If a check fails, the day stays in the today table (still visible in the views)
+and the scheduler shows the run as failed; re-running is safe. Friday's data moves on Monday morning.
 
 Kite limits: 3 candle calls a second, so one pull of all ~2,650 stocks takes about 15 minutes.
 

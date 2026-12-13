@@ -1,5 +1,5 @@
 """
-Kite 1-minute candles: pulled every 30 minutes, moved to the master after the close.
+Kite 1-minute candles: pulled every 30 minutes, moved to the master the next morning.
 
 A separate web service from the daily prices / snapshots service, so a pull that
 takes 15 to 20 minutes never holds up a snapshot. It reuses main.py's helpers
@@ -10,27 +10,31 @@ adjusted for splits or bonuses). Every candle is Kite's official candle from
 the historical API.
 
 TABLES
-  stocks_intraday_1min_today   the day's candles so far. Each 30-minute pull
+  stocks_intraday_1min_today   the day's candles. Each pull (09:45, 10:15 ...
+                               15:15, and a last one at 15:45 after the close)
                                replaces each stock's rows for today with Kite's
                                candles from 09:15 up to the last finished minute.
-  stocks_intraday_1min_master  append only, filled ONLY by the end-of-day step
+                               The day stays here overnight.
+  stocks_intraday_1min_master  append only, filled ONLY by the next-morning move
                                (and the one-off backfill, which refuses to run in
-                               market hours). Key: TRADE_DATE + CANDLE_TIME +
-                               ISIN_NUMBER, no duplicates. Partitioned by day;
-                               days older than 1 year are dropped automatically.
+                               market hours). Today's data is never written here.
+                               Key: TRADE_DATE + CANDLE_TIME + ISIN_NUMBER, no
+                               duplicates. Partitioned by day; days older than
+                               1 year are dropped automatically.
 
 VIEWS (today plus history together, so a dashboard needs no joins)
   stocks_intraday_1min_all, stocks_intraday_2min, stocks_intraday_5min
 
-END OF DAY (15:45)
-  1. A last full pull of today's candles (09:15 to 15:29).
-  2. Checks every day held in the today table: candle times inside 09:15 to
-     15:29, no empty / zero / negative prices, HIGH >= LOW, volume not negative,
-     and at least half the stock list has candles.
-  3. Only if the checks pass: in ONE transaction, the day is added to the
-     master (duplicates skipped) and removed from the today table. If anything
-     fails, nothing moves and the job reports the failure; running it again is
-     safe. A day left over from a failed run is moved by the next good run.
+NEXT-MORNING MOVE (09:00 IST, weekdays, no Kite login needed)
+  1. Checks every PAST day held in the today table: candle times inside 09:15
+     to 15:29, no empty / zero / negative prices, HIGH >= LOW, volume not
+     negative, and at least half the stock list has candles.
+  2. Only if the checks pass: in ONE transaction, that day is added to the
+     master (duplicates skipped) and removed from the today table. If a check
+     fails, the day stays in the today table (still visible in the views) and
+     the job reports the failure; running it again is safe.
+  Friday's data moves on Monday morning; a day before a holiday moves on the
+  next weekday morning.
 
 BACKFILL (one-off, Cloud Run job): python intraday.py backfill --days 365
   First checks that Kite serves minute data that far back, then fills the master
@@ -59,7 +63,6 @@ VIEW_5MIN = f"{PROJECT_ID}.{DATASET_ID}.stocks_intraday_5min"
 
 FIRST_CANDLE = dtime(9, 15)
 LAST_CANDLE = dtime(15, 29)
-CLOSE_DONE = dtime(15, 31)       # after this, today's candles are final
 RETENTION_DAYS = 365             # master keeps a rolling 1 year
 MAX_MINUTE_DAYS = 60             # Kite: at most 60 days of minute candles per call
 SAVE_EVERY_ROWS = 250_000        # save in parts, so memory stays small
@@ -167,7 +170,7 @@ def ensure_tables(client):
     today.description = "1-minute candles: today so far, refreshed every 30 minutes."
     client.create_table(today, exists_ok=True)
     master = bigquery.Table(MIN_MASTER, schema=md.schema(MIN_COLUMNS))
-    master.description = "1-minute candles: every day, append only, moved here after the close. Rolling 1 year."
+    master.description = "1-minute candles: every past day, append only, moved here the next morning. Rolling 1 year."
     master.time_partitioning = bigquery.TimePartitioning(
         field="TRADE_DATE", expiration_ms=RETENTION_DAYS * 86_400_000)
     master.clustering_fields = ["ISIN_NUMBER", "SYMBOL"]
@@ -321,36 +324,30 @@ def move_day(client, day):
              f"COMMIT TRANSACTION;", d=day)
 
 
-def run_close(symbols=None, kite=None, client=None, now=None):
-    """End of day. Returns (message, ok)."""
+def run_move(symbols=None, client=None, now=None):
+    """Next-morning move (09:00 IST). Every PAST day in the today table is checked
+    and, only if it passes, appended to the master and cleared from the today
+    table. Today's own data is never moved. Needs no Kite login. Returns (message, ok)."""
     now = now or md.now_ist()
     client = client or md.bq()
     ensure_tables(client)
     stocks = md.load_stocks(client, symbols)
-    lines = []
-    if md.is_trading_day(now.date()) and now.time() >= CLOSE_DONE:
-        kite = kite or PacedKite.from_secrets()
-        kite.check()
-        saved, have, failed = sweep_today(client, kite, stocks, now)
-        lines.append(f"Final pull: {saved} candles for {have} stocks, {len(failed)} failed.")
-
     days = [r["TRADE_DATE"] for r in md.query(
-        client, f"SELECT DISTINCT TRADE_DATE FROM `{MIN_TODAY}` ORDER BY TRADE_DATE")]
-    ok = True
+        client, f"SELECT DISTINCT TRADE_DATE FROM `{MIN_TODAY}` WHERE TRADE_DATE < @d "
+                f"ORDER BY TRADE_DATE", d=now.date())]
+    lines, ok = [], True
     for day in days:
-        if day == now.date() and now.time() < CLOSE_DONE:
-            lines.append(f"{day}: market not closed yet, left in the today table.")
-            continue
         problems, n, have = check_day(client, day, len(stocks))
         if problems:
             ok = False
-            lines.append(f"{day}: NOT moved, checks failed: {'; '.join(problems)}.")
+            lines.append(f"{day}: NOT moved, checks failed: {'; '.join(problems)}. "
+                         f"It stays in the today table.")
             continue
         move_day(client, day)
         lines.append(f"{day}: {n} candles for {have} stocks checked and moved to the master.")
     if not days:
-        lines.append("Nothing in the today table to move.")
-    msg = "1-minute end of day. " + " ".join(lines)
+        lines.append("No past day in the today table to move.")
+    msg = "1-minute move to master. " + " ".join(lines)
     print(msg)
     return msg, ok
 
@@ -397,6 +394,9 @@ def run_backfill(days, symbols=None, kite=None, client=None, now=None):
         msg = f"Backfill stopped: Kite gave no minute candles around {start_day}. Nothing saved."
         print(msg)
         return msg
+    waiting = md.query(client, f"SELECT MIN(TRADE_DATE) AS D FROM `{MIN_TODAY}`")
+    if waiting and waiting[0]["D"]:   # days still in the today table are moved by the morning job
+        end_day = min(end_day, waiting[0]["D"] - timedelta(days=1))
     ranges = stored_ranges(client, start_day)
     print(f"Backfill {start_day} to {end_day}: {len(stocks)} stocks")
     load_ts, rows, failed, added = now, [], [], 0
@@ -444,14 +444,14 @@ def make_app():
             print(f"ERROR: {e}")
             return f"1-minute pull failed: {e}", 500
 
-    @app.route("/close", methods=["GET", "POST"])
-    def close():
+    @app.route("/move", methods=["GET", "POST"])
+    def move():
         try:
-            msg, ok = run_close(symbols_arg())
+            msg, ok = run_move(symbols_arg())
             return msg, 200 if ok else 500
         except Exception as e:  # noqa: BLE001
             print(f"ERROR: {e}")
-            return f"1-minute end of day failed: {e}", 500
+            return f"1-minute move to master failed: {e}", 500
 
     return app
 
@@ -460,7 +460,7 @@ def main(argv=None):
     p = argparse.ArgumentParser(description="Kite 1-minute candles")
     sub = p.add_subparsers(dest="cmd", required=True)
     for name, helptext in (("pull", "pull today's candles into the today table"),
-                           ("close", "end of day: check and move to the master")):
+                           ("move", "next morning: check past days and move them to the master")):
         sub.add_parser(name, help=helptext).add_argument("--symbols")
     b = sub.add_parser("backfill", help="fill the master for past days")
     b.add_argument("--days", type=int, default=RETENTION_DAYS, help="how many calendar days back (max 365)")
@@ -469,8 +469,8 @@ def main(argv=None):
     syms = [x.strip().upper() for x in a.symbols.split(",")] if a.symbols else None
     if a.cmd == "pull":
         run_pull(syms)
-    elif a.cmd == "close":
-        _, ok = run_close(syms)
+    elif a.cmd == "move":
+        _, ok = run_move(syms)
         sys.exit(0 if ok else 1)
     else:
         run_backfill(a.days, syms)
