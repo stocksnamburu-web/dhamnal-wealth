@@ -357,12 +357,28 @@ def sector_map(fetch=None):
     return out or _sector_cache["map"]
 
 
+CLASSIFICATION = os.environ.get("SECTOR_TABLE", f"{PROJECT_ID}.dw_kite_market_data.stock_sector")
+
+
+def classification():
+    """{ISIN: (sector, industry, basic industry)} from your stock_sector table (Piece 7). Empty if not there yet."""
+    try:
+        from google.cloud import bigquery
+        rows = bigquery.Client(project=PROJECT_ID).query(
+            f"SELECT ISIN_NUMBER, SECTOR, INDUSTRY, BASIC_INDUSTRY FROM `{CLASSIFICATION}` WHERE IS_CURRENT").result()
+        return {r.ISIN_NUMBER: (r.SECTOR or "", r.INDUSTRY or "", r.BASIC_INDUSTRY or "") for r in rows}
+    except Exception as e:  # noqa: BLE001
+        print(f"No stock_sector table to read yet ({e}); using NSE index lists only.")
+        return {}
+
+
 class MarketData:
     CHECK_EVERY = 300       # seconds between "has the price table changed?" checks (free metadata call)
 
-    def __init__(self, loader=None, modified=None, sectors=None):
+    def __init__(self, loader=None, modified=None, sectors=None, classes=None):
         self._loader = loader or self._bq_rows
         self._sectors = sectors or sector_map
+        self._classes = classes or classification
         self._modified = modified or self._bq_modified
         self.lock = threading.Lock()
         self.version = None
@@ -466,7 +482,7 @@ class MarketData:
         def clean(a):
             return [None if math.isnan(x) else x for x in a]
 
-        sectors = self._sectors()
+        sectors, classes = self._sectors(), self._classes()
         by_sym, stocks = {}, []
         for a, b in zip(starts, ends):
             i = b - 1
@@ -485,9 +501,10 @@ class MarketData:
                     "l": [r2(x) for x in ll_], "c": [r2(x) for x in cl], "v": vl,
                     "dp": [r2(x, 1) for x in dpl]}
             k = pick(ks, ks_names, i) or ""
-            sec = sectors.get(s, {})
-            stocks.append({"s": s, "n": pick(name, name_names, i) or s, "i": pick(isin, isin_names, i),
-                           "sec": sec.get("sec") or "", "ix": sec.get("ix", []),
+            sec, the_isin = sectors.get(s, {}), pick(isin, isin_names, i)
+            cls = classes.get(the_isin, ("", "", ""))
+            stocks.append({"s": s, "n": pick(name, name_names, i) or s, "i": the_isin,
+                           "sec": sec.get("sec") or cls[0], "ind": cls[1], "bi": cls[2], "ix": sec.get("ix", []),
                            "se": pick(series, series_names, i) or "", "d": d[-1],
                            "o": r2(oo[-1]), "h": r2(hl[-1]), "l": r2(ll_[-1]), "c": r2(cl[-1]), "v": vl[-1],
                            "p": r2(cl[-2] if len(cl) > 1 else cl[-1]),

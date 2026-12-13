@@ -234,7 +234,7 @@
       const self = this, user = {};
       (P.store.get('userRows', []) || []).forEach(function (u) { user[u[0]] = u; });
       this.stocks = json.stocks.filter(function (x) { return x && x.s && x.cl && x.cl.length; }).map(function (x) {
-        const s = { sym: x.s, name: x.n, isin: x.i, series: x.se, sector: x.sec || 'Other', ix: x.ix || [], id: slug(x.s),
+        const s = { sym: x.s, name: x.n, isin: x.i, series: x.se, sector: x.sec || 'Other', industry: x.ind || '', basic: x.bi || '', ix: x.ix || [], id: slug(x.s),
           mcap: null, pe: null, pb: null, roe: null, dy: null, beta: null, srv: x.st, base: x.c, full: false };
         const u = user[x.s]; // fundamentals the person pasted on "My data"
         if (u) { if (u[2]) s.sector = u[2]; ['mcap', 'pe', 'pb', 'roe', 'dy', 'beta'].forEach(function (k, i) { if (u[i + 4] != null) s[k] = u[i + 4]; }); }

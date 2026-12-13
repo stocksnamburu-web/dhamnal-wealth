@@ -35,7 +35,7 @@ def make_table(stocks, end=date(2026, 12, 10), n=300):
 def data():
     md = main.MarketData(loader=lambda: make_table([
         ("INE001", "AAA", 100, 0.002, False), ("INE002", "BBB", 50, -0.001, False), ("INE003", "OLD", 10, 0, True)]),
-        modified=lambda: "v1", sectors=lambda: {"AAA": {"sec": "Information Technology", "ix": ["N50", "N500"]}})
+        modified=lambda: "v1", classes=lambda: {"INE002": ("Financial Services", "Banks", "Private Sector Bank")}, sectors=lambda: {"AAA": {"sec": "Information Technology", "ix": ["N50", "N500"]}})
     md.ensure()
     return md
 
@@ -128,7 +128,7 @@ def test_live_needs_login(data):
 def test_sectors_from_nse_lists(data):
     a = next(s for s in data.market_json["stocks"] if s["s"] == "AAA")
     b = next(s for s in data.market_json["stocks"] if s["s"] == "BBB")
-    assert a["sec"] == "Information Technology" and a["ix"] == ["N50", "N500"] and b["sec"] == ""
+    assert a["sec"] == "Information Technology" and a["ix"] == ["N50", "N500"] and b["sec"] == "Financial Services"
 
 
 def test_parse_nse_csv(monkeypatch):
@@ -167,3 +167,10 @@ def test_google_sign_in_only_for_allowed_account(data, monkeypatch):
     assert client.get("/api/market").status_code == 200
     client.get("/logout")
     assert client.get("/api/market").status_code == 401
+
+
+def test_industry_from_sector_table(data):
+    b = next(s for s in data.market_json["stocks"] if s["s"] == "BBB")
+    a = next(s for s in data.market_json["stocks"] if s["s"] == "AAA")
+    assert (b["sec"], b["ind"], b["bi"]) == ("Financial Services", "Banks", "Private Sector Bank")
+    assert a["sec"] == "Information Technology" and a["bi"] == ""

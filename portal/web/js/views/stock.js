@@ -44,8 +44,10 @@
       const st = M.stats(s);
       const wl = P.store.get('watchlist', P.ui.defaultWatch);
       const inWl = wl.some(function (w) { return w.id === s.id; });
-      const peers = M.stocks.filter(function (x) { return x.sector === s.sector; }).sort(function (a, b) { return b.wt - a.wt; }).slice(0, 15);
-      if (peers.indexOf(s) < 0) peers.push(s);
+      // Peers: the narrowest classification this stock has (basic industry, then industry, then NSE sector).
+      const level = s.basic ? ['basic', s.basic, 'basic industry'] : s.industry ? ['industry', s.industry, 'industry'] : s.sector && s.sector !== 'Other' ? ['sector', s.sector, 'sector'] : null;
+      const peers = level ? M.stocks.filter(function (x) { return x[level[0]] === level[1]; }).sort(function (a, b) { return b.wt - a.wt; }).slice(0, 15) : [];
+      if (level && peers.indexOf(s) < 0) peers.push(s);
       const real = s.pe == null;
       const tech = M.technicalView(s);
       const notes = P.store.get('notes', {});
@@ -78,11 +80,12 @@
           return '<div><span>' + k[0] + '</span><b>' + P.fmt(k[1], k[0].indexOf('RSI') === 0 ? 1 : 2) + '</b></div>';
         }).join('') + '</div>' +
         '<h3 style="margin:16px 0 8px">Returns</h3>' + P.chart.divBars([['1 week', st.r1w], ['1 month', st.r1m], ['3 months', st.r3m], ['6 months', st.r6m], ['1 year', st.r1y]].map(function (r) { return { label: r[0], value: r[1] }; })) + '</section>' +
-        '<section class="panel c8"><div class="phead"><h2>' + P.esc(s.sector) + ' peers</h2><span class="small mute">' + peers.length + ' most traded</span></div><div class="scroll"><table class="stack"><thead><tr><th>Stock</th><th class="num">Price</th><th class="num">1D</th><th class="num">1Y</th>' + (real ? '<th class="num">Traded/day</th><th class="num">Delivery</th>' : '<th class="num">Market cap</th><th class="num">P/E</th><th class="num">ROE</th>') + '<th class="num">Score</th></tr></thead><tbody>' +
+        (!level ? '<section class="panel c8"><div class="phead"><h2>Peers</h2></div><div class="empty">NSE does not list an industry for ' + P.esc(s.sym) + ' yet, so there are no peers to compare. They will appear once your monthly sector job classifies it.</div></section>' :
+        '<section class="panel c8"><div class="phead"><h2>' + P.esc(level[1]) + ' peers</h2><span class="small mute">Same ' + level[2] + ' · ' + (peers.length > 15 ? 15 : peers.length) + ' most traded</span></div><div class="scroll"><table class="stack"><thead><tr><th>Stock</th><th class="num">Price</th><th class="num">1D</th><th class="num">1Y</th>' + (real ? '<th class="num">Traded/day</th><th class="num">Delivery</th>' : '<th class="num">Market cap</th><th class="num">P/E</th><th class="num">ROE</th>') + '<th class="num">Score</th></tr></thead><tbody>' +
         peers.map(function (p) {
           const ps = M.stats(p);
           return '<tr class="row' + (p === s ? ' hit' : '') + '" data-go="stock-' + p.id + '"><td><span class="sym">' + P.esc(p.sym) + '</span><span class="nm">' + P.esc(p.name) + '</span></td><td class="num">' + P.ui.px(p) + '</td><td class="num">' + P.ui.ch(p) + '</td><td class="num ' + P.cls(ps.r1y) + '">' + P.pct(ps.r1y, 1) + '</td>' + (real ? '<td class="num">₹' + P.fmt(ps.turn20, 0) + ' Cr</td><td class="num">' + (ps.deliv20 == null ? '–' : P.fmt(ps.deliv20, 0) + '%') + '</td>' : '<td class="num">' + P.cap(p.mcap) + '</td><td class="num">' + P.fmt(p.pe, 1) + '</td><td class="num">' + P.fmt(p.roe, 1) + '%</td>') + '<td class="num"><b>' + M.score(p).total + '</b></td></tr>';
-        }).join('') + '</tbody></table></div></section>' +
+        }).join('') + '</tbody></table></div></section>') +
         '<section class="panel c4"><div class="phead"><h2>My notes</h2><span class="small mute" id="noteMsg"></span></div><textarea id="stNote" placeholder="Your thesis, targets, stop-loss, things to check…">' + P.esc(notes[s.id] || '') + '</textarea><p class="note">Saved in this browser as you type.</p></section>' +
         '</div>';
 
