@@ -117,8 +117,8 @@ transaction. If a check fails, nothing moves and the scheduler shows the run as 
 Kite limits: 3 candle calls a second, so one pull of all ~2,650 stocks takes about 15 minutes.
 
 - Deploy and switch on schedules: `bash market_data/intraday_deploy.sh`
-- One-off backfill (Cloud Run job, outside market hours): `bash market_data/intraday_backfill_job.sh 30`
-  (or `365` for a year; it first checks Kite has minute data that far back)
+- One-off 1-year backfill (Cloud Run job, outside market hours, about 2 to 3 hours):
+  `bash market_data/intraday_backfill_job.sh 365` (it first checks Kite has minute data that far back)
 - Test: `python market_data/intraday.py pull --symbols TCS,RELIANCE,INFY`
 
 ## Piece 6: sector for every stock (separate monthly job, not deployed)

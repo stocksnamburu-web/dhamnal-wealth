@@ -32,7 +32,7 @@ END OF DAY (15:45)
      fails, nothing moves and the job reports the failure; running it again is
      safe. A day left over from a failed run is moved by the next good run.
 
-BACKFILL (one-off, Cloud Run job): python intraday.py backfill --days 30
+BACKFILL (one-off, Cloud Run job): python intraday.py backfill --days 365
   First checks that Kite serves minute data that far back, then fills the master
   in 60-day chunks per stock (Kite's limit). Safe to run again: stocks already
   filled are skipped, and rows already stored are never added twice.
@@ -463,7 +463,7 @@ def main(argv=None):
                            ("close", "end of day: check and move to the master")):
         sub.add_parser(name, help=helptext).add_argument("--symbols")
     b = sub.add_parser("backfill", help="fill the master for past days")
-    b.add_argument("--days", type=int, default=30, help="how many calendar days back (max 365)")
+    b.add_argument("--days", type=int, default=RETENTION_DAYS, help="how many calendar days back (max 365)")
     b.add_argument("--symbols")
     a = p.parse_args(argv)
     syms = [x.strip().upper() for x in a.symbols.split(",")] if a.symbols else None

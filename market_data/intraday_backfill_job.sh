@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 # One-off fill of the 1-minute master for past days, as a Cloud Run JOB.
-# Default 30 days; give a number for more, up to 365:
-#   bash market_data/intraday_backfill_job.sh        (last 30 days)
-#   bash market_data/intraday_backfill_job.sh 365    (last year)
+# Default 365 days (1 year); give a smaller number for less:
+#   bash market_data/intraday_backfill_job.sh        (last year)
+#   bash market_data/intraday_backfill_job.sh 30     (last 30 days)
 # It first checks that Kite serves minute data that far back, and refuses to
 # run during market hours. Safe to run again: nothing is added twice.
 # Progress: Cloud Run > Jobs > kite-intraday-backfill > Logs.
 set -euo pipefail
-DAYS="${1:-30}"
+DAYS="${1:-365}"
 PROJECT="damnal-wealth"; REGION="asia-south1"; JOB="kite-intraday-backfill"
 SA="market-data-runner@${PROJECT}.iam.gserviceaccount.com"
 cd "$(dirname "$0")"
