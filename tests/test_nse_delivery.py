@@ -59,3 +59,21 @@ def test_run_skips_stored_days_and_weekends_and_handles_missing_files():
 def test_view_joins_adjusted_prices_with_delivery():
     sql = nd.full_view_sql()
     assert "stocks_daily_price_adjusted" in sql and "LEFT JOIN delivery D USING (TRADE_DATE, ISIN_NUMBER)" in sql
+
+
+def test_file_for_another_day_is_ignored():
+    """On a holiday NSE can hand back the previous day's file; it must not be stored."""
+    with mock.patch.object(nd, "ensure_tables"), \
+         mock.patch.object(nd, "stored_days", return_value=set()), \
+         mock.patch.object(nd, "stock_rows", return_value=STOCKS), \
+         mock.patch.object(nd, "append_new_only", return_value=3) as ap, \
+         mock.patch.object(nd, "refresh_today"):
+        msg = nd.run(date(2026, 12, 8), date(2026, 12, 9), client=mock.MagicMock(), pause=0,
+                     fetch=lambda day: FILE)   # 9 Dec request gets the 8 Dec file
+    assert {r["TRADE_DATE"] for r in ap.call_args[0][1]} == {date(2026, 12, 8)}
+    assert "1 day(s) loaded" in msg and "No file for 1 day(s)" in msg
+
+
+def test_file_date_reads_date1():
+    assert nd.file_date(FILE) == date(2026, 12, 8)
+    assert nd.file_date("SYMBOL,SERIES\nTCS,EQ\n") is None
