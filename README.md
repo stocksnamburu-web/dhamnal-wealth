@@ -116,3 +116,60 @@ and notes. It only **reads** BigQuery; nothing here writes to your tables.
 Setup (once, in Cloud Shell): `git pull && bash nivesh_desk/deploy.sh`. It asks you to choose a passcode and prints
 the website address. Run it again after updates. New passcode: `bash nivesh_desk/deploy.sh --new-passcode`.
 Test locally on sample data: open `nivesh_desk/web/index.html` in a browser.
+
+## Piece 6: 1-minute candles every 30 minutes (separate service, not deployed)
+
+Code: `market_data/intraday.py`, deployed as its own Cloud Run service `kite-intraday-1min` (same code
+folder as market data, so a 15 to 20 minute pull never holds up the 4 daily snapshots). Dataset
+**`dw_kite_market_data`**, all IST, raw (unadjusted) prices, Kite's official candles.
+
+| Table / view | Kept how |
+|---|---|
+| `stocks_intraday_1min_today` | Today's candles. Each pull (09:45, 10:15 ... 15:15, plus a last full-day pull at 15:45) replaces each stock's rows for today with candles from 09:15 to the last finished minute. The day stays here overnight |
+| `stocks_intraday_1min_master` | Append only. Today's data is never written here: each day is appended the NEXT morning at 09:00 (and the one-off backfill fills past days). Key TRADE_DATE + CANDLE_TIME + ISIN_NUMBER. Partitioned by day; days older than 1 year drop off automatically |
+| `stocks_intraday_1min_all` (view) | Master plus today, in one place |
+| `stocks_intraday_2min`, `stocks_intraday_5min` (views) | Built from the 1-minute data, buckets counted from 09:15 |
+
+Columns: TRADE_DATE, CANDLE_TIME, ISIN_NUMBER, SYMBOL, KITE_INSTRUMENT_TOKEN, OPEN, HIGH, LOW, CLOSE,
+VOLUME, CANDLE_SOURCE, LOAD_TIMESTAMP.
+
+Next-morning move (09:00 IST weekdays, no Kite login needed): checks each PAST day in the today table
+(times 09:15 to 15:29, no empty/zero/negative prices, high not below low, volume not negative, at least
+half the stock list present). Only if they pass is that day added to the master and cleared from the today
+table, in one transaction. If a check fails, the day stays in the today table (still visible in the views)
+and the scheduler shows the run as failed; re-running is safe. Friday's data moves on Monday morning.
+
+Kite limits: 3 candle calls a second, so one pull of all ~2,650 stocks takes about 15 minutes.
+
+- Deploy and switch on schedules: `bash market_data/intraday_deploy.sh`
+- One-off 1-year backfill (Cloud Run job, outside market hours, about 2 to 3 hours):
+  `bash market_data/intraday_backfill_job.sh 365` (it first checks Kite has minute data that far back)
+- Test: `python market_data/intraday.py pull --symbols TCS,RELIANCE,INFY`
+
+## Piece 7: sector for every stock (separate monthly job, not deployed)
+
+Code: `stock_sector/main.py`, a Cloud Run job `stock-sector`, run on the 1st of each month at 07:00 IST.
+Source: NSE's stock quote data, which carries NSE's 4-level classification (about 1 call a second,
+about 45 minutes for all stocks).
+
+Table `dw_kite_market_data.stock_sector`, one row per ISIN per period, never deleted: ISIN_NUMBER, SYMBOL,
+NAME_OF_COMPANY, MACRO_SECTOR, SECTOR, INDUSTRY, BASIC_INDUSTRY, VALID_FROM, VALID_TO (empty = current),
+IS_CURRENT, SOURCE, LOAD_TIMESTAMP.
+
+- A stock's first classification is valid from 1900-01-01, so all its history gets a sector.
+- If NSE reclassifies a stock, the old row is closed the day before and a new row starts.
+- Stocks NSE doesn't classify, or that fail, keep their last known row. If fewer than half come back,
+  nothing is saved (NSE may be blocking Google Cloud); fallback:
+  `python stock_sector/main.py load-file sectors.csv` (columns ISIN_NUMBER, MACRO_SECTOR, SECTOR, INDUSTRY,
+  BASIC_INDUSTRY).
+
+Views with the 4 sector columns added (sector that applied on each row's date; no sector = UNCLASSIFIED):
+`stocks_daily_price_with_sector`, `stocks_daily_price_adjusted_with_sector`,
+`stocks_daily_delivery_with_sector`, `stocks_daily_full_with_sector`,
+`stocks_intraday_snapshot_with_sector`, `stocks_intraday_1min_with_sector`,
+`stocks_intraday_2min_with_sector`, `stocks_intraday_5min_with_sector`.
+A view is made only once its source table exists; each run checks again. To remake them at any time:
+`gcloud run jobs execute stock-sector --region asia-south1 --args=views`.
+
+- Deploy, schedule and first run: `bash stock_sector/deploy.sh`
+- Test: `python stock_sector/main.py refresh --symbols TCS,RELIANCE,INFY`
