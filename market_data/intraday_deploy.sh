@@ -41,3 +41,5 @@ echo
 echo "=== 3/3 Done. Service: ${URL} ==="
 echo "Test with 3 stocks (during market hours):"
 echo "  curl -sS -H \"Authorization: Bearer \$(gcloud auth print-identity-token)\" \"${URL}/pull?symbols=TCS,RELIANCE,INFY\""
+echo "After the first pull has created the tables, add the sector views for them:"
+echo "  gcloud run jobs execute stock-sector --region ${REGION} --args=views"

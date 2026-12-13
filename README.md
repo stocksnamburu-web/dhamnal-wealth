@@ -120,3 +120,31 @@ Kite limits: 3 candle calls a second, so one pull of all ~2,650 stocks takes abo
 - One-off backfill (Cloud Run job, outside market hours): `bash market_data/intraday_backfill_job.sh 30`
   (or `365` for a year; it first checks Kite has minute data that far back)
 - Test: `python market_data/intraday.py pull --symbols TCS,RELIANCE,INFY`
+
+## Piece 6: sector for every stock (separate monthly job, not deployed)
+
+Code: `stock_sector/main.py`, a Cloud Run job `stock-sector`, run on the 1st of each month at 07:00 IST.
+Source: NSE's stock quote data, which carries NSE's 4-level classification (about 1 call a second,
+about 45 minutes for all stocks).
+
+Table `dw_kite_market_data.stock_sector`, one row per ISIN per period, never deleted: ISIN_NUMBER, SYMBOL,
+NAME_OF_COMPANY, MACRO_SECTOR, SECTOR, INDUSTRY, BASIC_INDUSTRY, VALID_FROM, VALID_TO (empty = current),
+IS_CURRENT, SOURCE, LOAD_TIMESTAMP.
+
+- A stock's first classification is valid from 1900-01-01, so all its history gets a sector.
+- If NSE reclassifies a stock, the old row is closed the day before and a new row starts.
+- Stocks NSE doesn't classify, or that fail, keep their last known row. If fewer than half come back,
+  nothing is saved (NSE may be blocking Google Cloud); fallback:
+  `python stock_sector/main.py load-file sectors.csv` (columns ISIN_NUMBER, MACRO_SECTOR, SECTOR, INDUSTRY,
+  BASIC_INDUSTRY).
+
+Views with the 4 sector columns added (sector that applied on each row's date; no sector = UNCLASSIFIED):
+`stocks_daily_price_with_sector`, `stocks_daily_price_adjusted_with_sector`,
+`stocks_daily_delivery_with_sector`, `stocks_daily_full_with_sector`,
+`stocks_intraday_snapshot_with_sector`, `stocks_intraday_1min_with_sector`,
+`stocks_intraday_2min_with_sector`, `stocks_intraday_5min_with_sector`.
+A view is made only once its source table exists; each run checks again. To remake them at any time:
+`gcloud run jobs execute stock-sector --region asia-south1 --args=views`.
+
+- Deploy, schedule and first run: `bash stock_sector/deploy.sh`
+- Test: `python stock_sector/main.py refresh --symbols TCS,RELIANCE,INFY`
