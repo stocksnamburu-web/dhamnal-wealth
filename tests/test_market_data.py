@@ -69,7 +69,8 @@ def test_run_daily_test_mode_flow():
     kite.daily_candles.return_value = [["2026-12-08T00:00:00+0530", 1, 2, 0.5, 1.5, 1000]]
     client = mock.MagicMock()
     with mock.patch.object(md, "load_stocks", return_value=[STOCK]) as ls, \
-         mock.patch.object(md, "append_new_only", return_value=1) as ap, \
+         mock.patch.object(md, "upsert_recent", return_value=(1, 0)) as ap, \
+         mock.patch.object(md, "append_new_only", return_value=0), \
          mock.patch.object(md, "refresh_daily_today") as rt, \
          mock.patch.object(md, "ensure_tables"), \
          mock.patch.object(md, "stored_closes", return_value={}):
@@ -77,7 +78,7 @@ def test_run_daily_test_mode_flow():
     ls.assert_called_once_with(client, ["TCS"])
     assert kite.daily_candles.call_args[0] == (2953217, date(2026, 11, 28), date(2026, 12, 8))
     assert ap.call_args[0][4] == ["TRADE_DATE", "ISIN_NUMBER"] and rt.called
-    assert "1 new rows" in msg
+    assert "1 new rows" in msg and "0 rows corrected" in msg
 
 
 def test_snapshot_rejects_unknown_slot():
@@ -101,22 +102,41 @@ def test_holidays_and_weekends():
 
 
 def test_find_adjustment_spots_a_split():
-    rows = [{"TRADE_DATE": date(2026, 12, d), "CLOSE": c} for d, c in ((7, 500.0), (8, 505.0))]
-    assert md.find_adjustment(rows, {date(2026, 12, 7): 500.2}) is None       # tiny difference
-    assert md.find_adjustment(rows, {date(2026, 12, 7): 1000.0}) == (date(2026, 12, 7), 1000.0, 500.0)
+    rows = [{"TRADE_DATE": date(2026, 12, d), "CLOSE": c} for d, c in ((7, 500.0), (8, 505.0), (9, 510.0))]
+    d7, d8, d9 = date(2026, 12, 7), date(2026, 12, 8), date(2026, 12, 9)
+    assert md.find_adjustment(rows, {d7: 500.2}) is None                      # tiny difference
+    assert md.find_adjustment(rows, {d7: 1000.0, d8: 1010.0}) == (d7, 1000.0, 500.0)  # 2-for-1
+    assert md.find_adjustment(rows, {d7: 1000.0, d8: 1010.0, d9: 510.0}) == (d7, 1000.0, 500.0)  # ex-date 9th
     assert md.find_adjustment(rows, {}) is None                               # nothing stored yet
+
+
+def test_find_adjustment_ignores_corrected_provisional_closes():
+    rows = [{"TRADE_DATE": date(2026, 12, d), "CLOSE": c} for d, c in ((10, 801.1), (11, 797.2), (14, 774.65))]
+    d10, d11, d14 = date(2026, 12, 10), date(2026, 12, 11), date(2026, 12, 14)
+    # KABRAEXTRU on 15 Dec: only the latest stored day differed (provisional close)
+    assert md.find_adjustment(rows, {d10: 801.1, d11: 797.2, d14: 771.2}) is None
+    # one old day off, then a matching day: not a split
+    assert md.find_adjustment(rows, {d10: 813.8, d11: 797.2, d14: 774.65}) is None
+    # two days off by different amounts: corrections, not a split
+    assert md.find_adjustment(rows, {d10: 813.8, d11: 780.0, d14: 774.65}) is None
 
 
 def test_daily_reloads_adjusted_history_after_a_split():
     kite = mock.MagicMock()
-    kite.daily_candles.return_value = [["2026-12-07T00:00:00+0530", 1, 2, 0.5, 500, 10]]
+    kite.daily_candles.return_value = [["2026-12-07T00:00:00+0530", 1, 2, 0.5, 500, 10],
+                                       ["2026-12-08T00:00:00+0530", 1, 2, 0.5, 505, 10]]
+    stored = {STOCK["ISIN_NUMBER"]: {date(2026, 12, 7): 1000.0, date(2026, 12, 8): 1010.0}}
     with mock.patch.object(md, "load_stocks", return_value=[STOCK]), \
-         mock.patch.object(md, "append_new_only", return_value=0), \
+         mock.patch.object(md, "append_new_only", return_value=0) as ap, \
+         mock.patch.object(md, "upsert_recent", return_value=(0, 0)) as up, \
          mock.patch.object(md, "refresh_daily_today"), mock.patch.object(md, "ensure_tables"), \
-         mock.patch.object(md, "stored_closes", return_value={STOCK["ISIN_NUMBER"]: {date(2026, 12, 7): 1000.0}}), \
+         mock.patch.object(md, "stored_closes", return_value=stored), \
          mock.patch.object(md, "replace_stock_adjusted") as rep, mock.patch.object(md, "load") as ld:
         msg = md.run_daily(date(2026, 12, 8), ["TCS"], kite=kite, client=mock.MagicMock())
-    assert "Splits/bonuses found: 1" in msg
+    assert "Splits/bonuses found: 1 (1 reloaded" in msg
+    # the split stock's rows never correct the master (it keeps raw prices)
+    assert all(not c[0][1] for c in up.call_args_list)
+    assert len(ap.call_args_list[0][0][1]) == 2 and ap.call_args_list[0][0][2] == md.DAILY_MASTER
     assert kite.daily_candles.call_args[0] == (2953217, date(2020, 1, 1), date(2026, 12, 8))
     assert rep.call_args[0][1] == STOCK["ISIN_NUMBER"]
     event = ld.call_args[0][1][0]
@@ -145,3 +165,46 @@ def test_backfill_bookmark_after_a_one_day_test_fetches_full_history():
     assert md.backfill_bookmark(new_listing, {STOCK["ISIN_NUMBER"]: (date(2024, 5, 10), date(2026, 12, 1))}) \
         == date(2026, 12, 1)
     assert md.backfill_bookmark(s, {}) is None
+
+
+def test_today_table_rebuilt_before_reloads_and_reloads_have_a_time_budget():
+    kite = mock.MagicMock()
+    kite.daily_candles.return_value = [["2026-12-07T00:00:00+0530", 1, 2, 0.5, 500, 10],
+                                       ["2026-12-08T00:00:00+0530", 1, 2, 0.5, 505, 10]]
+    stored = {STOCK["ISIN_NUMBER"]: {date(2026, 12, 7): 1000.0, date(2026, 12, 8): 1010.0}}
+    order = []
+    with mock.patch.object(md, "load_stocks", return_value=[STOCK]), \
+         mock.patch.object(md, "append_new_only", return_value=0), \
+         mock.patch.object(md, "upsert_recent", return_value=(0, 0)), \
+         mock.patch.object(md, "refresh_daily_today", side_effect=lambda c: order.append("today")), \
+         mock.patch.object(md, "ensure_tables"), mock.patch.object(md, "stored_closes", return_value=stored), \
+         mock.patch.object(md, "reload_adjusted", side_effect=lambda *a: order.append("reload")):
+        md.run_daily(date(2026, 12, 8), ["TCS"], kite=kite, client=mock.MagicMock())
+        assert order == ["today", "reload"]
+        with mock.patch.object(md, "RELOAD_BUDGET_MINUTES", -1):
+            msg = md.run_daily(date(2026, 12, 8), ["TCS"], kite=kite, client=mock.MagicMock())
+    assert "0 reloaded, 1 left for the next run" in msg
+
+
+def test_snapshot_slot_follows_the_clock():
+    at = lambda h, m: datetime(2026, 12, 18, h, m)
+    assert md.snapshot_slot(at(9, 0)) is None                       # before the open
+    assert md.snapshot_slot(at(9, 30), "09:30") == "09:30"          # on time
+    assert md.snapshot_slot(at(9, 38), "09:30") == "09:30"          # a little late
+    assert md.snapshot_slot(at(11, 42), "09:30") == "11:42"         # late: its real time
+    assert md.snapshot_slot(at(12, 1)) == "12:00"                   # manual, near a slot
+    assert md.snapshot_slot(at(11, 42)) == "11:42"                  # manual
+    assert md.snapshot_slot(at(23, 36), "09:30") == "CLOSE"         # after the close
+    assert md.snapshot_slot(at(15, 30)) == "CLOSE"
+
+
+def test_late_snapshot_saves_as_close_and_replaces_it():
+    kite = mock.MagicMock()
+    kite.quotes.return_value = {"NSE:TCS": {"last_trade_time": "2026-12-18 15:59:59", "last_price": 1}}
+    with mock.patch.object(md, "load_stocks", return_value=[STOCK]), mock.patch.object(md, "ensure_tables"), \
+         mock.patch.object(md, "query") as q, mock.patch.object(md, "load"), \
+         mock.patch.object(md, "append_new_only", return_value=1) as ap:
+        msg = md.run_snapshot("09:30", kite=kite, client=mock.MagicMock(), now=datetime(2026, 12, 18, 23, 36))
+    assert "Snapshot CLOSE" in msg
+    assert ap.call_args[0][1][0]["SNAPSHOT_SLOT"] == "CLOSE"
+    assert any("DELETE FROM `" + md.SNAP_MASTER in c[0][1] for c in q.call_args_list)

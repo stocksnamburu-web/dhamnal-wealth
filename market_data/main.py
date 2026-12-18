@@ -9,17 +9,29 @@ Dataset dw_kite_market_data, all dates and times IST.
 
 DAILY PRICES (Kite historical API, one candle per day)
   stocks_daily_price_today   latest trading day only, replaced each run
-  stocks_daily_price_master  append only: a (TRADE_DATE, ISIN_NUMBER) row is added
-                             only if it is not there yet; never updated or deleted
-  Normal run:   fetches the last 10 days for each stock, adds the missing days.
+  stocks_daily_price_master  one row per (TRADE_DATE, ISIN_NUMBER), raw prices
+                             (not adjusted for splits). Never deleted.
+  Normal run:   fetches the last 10 days for each stock, adds the missing days,
+                and CORRECTS days already stored when Kite's values differ.
+                Why: at 5 PM Kite's close for the same day can still be
+                provisional; Kite's final close appears the next day, and the
+                next run puts it in. Rows of a stock that just had a split or
+                bonus are never corrected (Kite's history is adjusted then).
   Backfill run: for each stock, starts the day after its last stored date
                 (its "bookmark"), or 2020-01-01 if it has none.
 
-INTRADAY SNAPSHOTS (Kite quote API, 4 slots a day: 09:30, 12:00, 14:00, 15:15)
+INTRADAY SNAPSHOTS (Kite quote API, scheduled at 09:30, 12:00, 14:00, 15:15)
+  The slot is decided by the clock when the job runs, never trusted blindly:
+    - within 10 minutes after a scheduled slot time: that slot (e.g. "09:30")
+    - any other time in market hours (09:15 to 15:30): the minute it ran, "11:42"
+    - after the close on a trading day: "CLOSE" (the day's closing quotes);
+      running it again replaces the CLOSE rows
+    - before 09:15: nothing is saved
+  So a late or manual run can never save closing prices under "09:30".
   stocks_intraday_snapshot_today   today's slots only; cleared when a new day
                                    starts; running a slot again replaces that slot
-  stocks_intraday_snapshot_master  append only: a (TRADE_DATE, SNAPSHOT_SLOT,
-                                   ISIN_NUMBER) row is added only if not there yet
+  stocks_intraday_snapshot_master  a (TRADE_DATE, SNAPSHOT_SLOT, ISIN_NUMBER) row
+                                   is added only if not there yet (CLOSE: replaced)
 
 Both need the day's Kite login token (see login.py).
 
@@ -28,11 +40,16 @@ bonuses, not dividends)
   stocks_daily_price_adjusted  same columns as the master; always matches
                                Kite's adjusted history
   stocks_corporate_action_log  one row each time a split/bonus is detected
-  The master stays exactly as first loaded (append only, never changed).
-  Every new day is also added to the adjusted table. When Kite's last 10 days
-  for a stock differ from the adjusted table by more than 1%, Kite has
-  adjusted that stock's history: the stock's full history is pulled again and
-  replaces that stock's rows in the adjusted table only, and the event is logged.
+  The master keeps raw prices. Every new day is also added to the adjusted
+  table. A split/bonus is recognised only when every stored day before some
+  date differs from Kite by the SAME ratio (at least 2 days, ratios within
+  0.5% of each other, more than 1% away from 1). A single day that differs
+  (a provisional close corrected by Kite) is just corrected, not a split.
+  For a real split the stock's full history is pulled again and replaces that
+  stock's rows in the adjusted table only, and the event is logged.
+  Reloads stop after RELOAD_BUDGET_MINUTES; the rest are picked up next run.
+  The today table is rebuilt BEFORE the reloads, so a slow run never leaves it
+  stale.
 
 HOLIDAYS
   Nothing runs on weekends or on NSE trading holidays (nse_holidays.csv, from
@@ -73,11 +90,18 @@ SNAP_MASTER = f"{PROJECT_ID}.{DATASET_ID}.stocks_intraday_snapshot_master"
 BACKFILL_START = date(2020, 1, 1)
 NORMAL_WINDOW_DAYS = 10
 SLOTS = ("09:30", "12:00", "14:00", "15:15")
+CLOSE_SLOT = "CLOSE"
+SLOT_GRACE_MINUTES = 10       # a run this soon after a slot time counts as that slot
+MARKET_OPEN, MARKET_CLOSE = (9, 15), (15, 30)
+RELOAD_BUDGET_MINUTES = 20    # split reloads stop after this; the rest go next run
+STAGING_EXPIRY_HOURS = 24     # a staging table left by a killed run deletes itself
 MAX_DAYS_PER_CALL = 1999      # Kite: at most 2000 days of daily candles per call
 HIST_PAUSE = 0.35             # Kite: 3 historical calls a second
 QUOTE_PAUSE = 1.1             # Kite: 1 quote call a second
 QUOTES_PER_CALL = 250
-ADJUST_TOLERANCE = 0.01       # a stored close differing by more than 1% = split/bonus
+ADJUST_TOLERANCE = 0.01       # a split moves stored closes by more than 1% ...
+SPLIT_RATIO_SPREAD = 0.005    # ... and by the same ratio on every day (within 0.5%)
+COMPARE_FIELDS = ("OPEN", "HIGH", "LOW", "CLOSE", "VOLUME", "OI")
 HOLIDAY_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "nse_holidays.csv")
 
 CHANGE_COLUMNS = [
@@ -124,7 +148,8 @@ for side in ("BID", "ASK"):
 
 SNAP_COLUMNS = [
     ("TRADE_DATE", "DATE", "Trading day, IST"),
-    ("SNAPSHOT_SLOT", "STRING", "09:30, 12:00, 14:00 or 15:15"),
+    ("SNAPSHOT_SLOT", "STRING", "09:30, 12:00, 14:00, 15:15; HH:MM for other runs in "
+                                "market hours; CLOSE after the close"),
     ("SNAPSHOT_TIME", "DATETIME", "When the snapshot was taken, IST"),
     ("ISIN_NUMBER", "STRING", "The stock"),
     ("SYMBOL", "STRING", "NSE symbol"),
@@ -297,7 +322,7 @@ def ensure_tables(client):
     client.create_dataset(ds, exists_ok=True)
     for table, cols, desc, part, cluster in (
         (DAILY_TODAY, DAILY_COLUMNS, "Daily prices: latest trading day only.", None, None),
-        (DAILY_MASTER, DAILY_COLUMNS, "Daily prices: every day, append only.",
+        (DAILY_MASTER, DAILY_COLUMNS, "Daily prices: every day, raw; last 10 days corrected to Kite's final values.",
          "TRADE_DATE", ["ISIN_NUMBER"]),
         (DAILY_ADJUSTED, DAILY_COLUMNS, "Daily prices adjusted for splits and bonuses, as Kite.",
          "TRADE_DATE", ["ISIN_NUMBER"]),
@@ -334,13 +359,24 @@ def query(client, sql, **params):
     return list(client.query(sql, job_config=bigquery.QueryJobConfig(query_parameters=qp)).result())
 
 
+def stage(client, rows, columns):
+    """Load rows into a new staging table that deletes itself after a day, even
+    if the run is killed before it can clean up."""
+    from google.cloud import bigquery
+    staging = f"{PROJECT_ID}.{DATASET_ID}._staging_{uuid.uuid4().hex[:12]}"
+    t = bigquery.Table(staging, schema=schema(columns))
+    t.expires = datetime.now(IST) + timedelta(hours=STAGING_EXPIRY_HOURS)
+    client.create_table(t)
+    load(client, rows, staging, columns, "WRITE_APPEND")
+    return staging
+
+
 def append_new_only(client, rows, master, columns, keys):
-    """Add rows to an append-only master, skipping keys already there.
+    """Add rows to a master, skipping keys already there.
     Rows go to a short-lived staging table first; the master is only INSERTed into."""
     if not rows:
         return 0
-    staging = f"{PROJECT_ID}.{DATASET_ID}._staging_{uuid.uuid4().hex[:12]}"
-    load(client, rows, staging, columns, "WRITE_TRUNCATE")
+    staging = stage(client, rows, columns)
     try:
         cols = ", ".join(n for n, _, _ in columns)
         match = " AND ".join(f"M.{k} = S.{k}" for k in keys)
@@ -351,6 +387,36 @@ def append_new_only(client, rows, master, columns, keys):
             f"QUALIFY ROW_NUMBER() OVER (PARTITION BY {', '.join('S.' + k for k in keys)}) = 1")
         job.result()
         return job.num_dml_affected_rows or 0
+    finally:
+        client.delete_table(staging, not_found_ok=True)
+
+
+def upsert_recent(client, rows, table, columns, keys, compare=COMPARE_FIELDS):
+    """Add missing rows, and update stored rows whose prices or volume differ.
+    Returns (rows added, rows corrected)."""
+    if not rows:
+        return 0, 0
+    staging = stage(client, rows, columns)
+    try:
+        names = [n for n, _, _ in columns]
+        match = " AND ".join(f"T.{k} = S.{k}" for k in keys)
+        differs = " OR ".join(f"T.{c} IS DISTINCT FROM S.{c}" for c in compare)
+        sets = ", ".join(f"{n} = S.{n}" for n in names if n not in keys)
+        q = (f"SELECT {', '.join(names)} FROM `{staging}` "
+             f"QUALIFY ROW_NUMBER() OVER (PARTITION BY {', '.join(keys)}) = 1")
+        before = {"I": 0, "U": 0}
+        counts = query(client,
+            f"SELECT COUNTIF(T.{keys[0]} IS NULL) AS I, "
+            f"COUNTIF(T.{keys[0]} IS NOT NULL AND ({differs})) AS U "
+            f"FROM ({q}) S LEFT JOIN `{table}` T ON {match}")
+        if counts:
+            before = counts[0]
+        client.query(
+            f"MERGE `{table}` T USING ({q}) S ON {match} "
+            f"WHEN MATCHED AND ({differs}) THEN UPDATE SET {sets} "
+            f"WHEN NOT MATCHED THEN INSERT ({', '.join(names)}) VALUES ({', '.join('S.' + n for n in names)})"
+        ).result()
+        return before["I"] or 0, before["U"] or 0
     finally:
         client.delete_table(staging, not_found_ok=True)
 
@@ -433,15 +499,31 @@ def stored_closes(client, since, isins=None):
     return out
 
 
-def find_adjustment(new_rows, old_closes, tolerance=ADJUST_TOLERANCE):
-    """Compare Kite's closes now with what the adjusted table holds.
-    Returns (date, old close, new close) for the first day that differs by more
-    than the tolerance, or None if nothing changed."""
+def find_adjustment(new_rows, old_closes, tolerance=ADJUST_TOLERANCE, spread=SPLIT_RATIO_SPREAD):
+    """Has Kite adjusted this stock's history for a split or bonus?
+    Compares Kite's closes now with the adjusted table, day by day (oldest first).
+    A split moves EVERY day before the ex-date by the same ratio, so it is a split
+    only when the days that differ are the oldest ones in a row (no matching day
+    in between), there are at least 2 of them, and their ratios agree.
+    A single day that differs is a corrected (provisional) close, not a split.
+    Returns (first date, old close, new close) or None."""
+    pairs = []
     for r in sorted(new_rows, key=lambda x: x["TRADE_DATE"]):
         old, new = old_closes.get(r["TRADE_DATE"]), r["CLOSE"]
-        if old and new and abs(old / new - 1) > tolerance:
-            return r["TRADE_DATE"], old, new
-    return None
+        if old and new:
+            pairs.append((r["TRADE_DATE"], old, new))
+    changed = []
+    for day, old, new in pairs:
+        if abs(old / new - 1) > tolerance:
+            changed.append((day, old, new))
+        else:
+            break   # first matching day: everything after it is after the ex-date
+    if len(changed) < 2:
+        return None
+    ratios = [old / new for _, old, new in changed]
+    if max(ratios) / min(ratios) - 1 > spread:
+        return None
+    return changed[0]
 
 
 def replace_stock_adjusted(client, isin, rows):
@@ -459,12 +541,16 @@ def replace_stock_adjusted(client, isin, rows):
         client.delete_table(staging, not_found_ok=True)
 
 
-def save_batch(client, rows):
-    """New days go to the master (append only) and to the adjusted table."""
+def save_batch(client, rows, split_rows=()):
+    """Normal stocks: new days added, changed days corrected (master and adjusted).
+    Stocks with a split just found: new days added to the master only (it keeps
+    raw prices); their adjusted rows are replaced by the full reload afterwards.
+    Returns (rows added to the master, master rows corrected)."""
     keys = ["TRADE_DATE", "ISIN_NUMBER"]
-    added = append_new_only(client, rows, DAILY_MASTER, DAILY_COLUMNS, keys)
-    append_new_only(client, rows, DAILY_ADJUSTED, DAILY_COLUMNS, keys)
-    return added
+    added, fixed = upsert_recent(client, rows, DAILY_MASTER, DAILY_COLUMNS, keys)
+    upsert_recent(client, rows, DAILY_ADJUSTED, DAILY_COLUMNS, keys)
+    added += append_new_only(client, list(split_rows), DAILY_MASTER, DAILY_COLUMNS, keys)
+    return added, fixed
 
 
 def reload_adjusted(client, kite, stock, change, end_day, load_ts):
@@ -503,39 +589,56 @@ def run_daily(end_day=None, symbols=None, backfill=False, kite=None, client=None
         client, end_day - timedelta(days=days),
         [s["ISIN_NUMBER"] for s in stocks] if symbols else None)
 
-    load_ts, rows, failed, added, reloads = now_ist(), [], [], 0, []
+    load_ts, rows, split_rows, failed, added, fixed, reloads = now_ist(), [], [], [], 0, 0, []
     for i, s in enumerate(stocks, 1):
         mark = backfill_bookmark(s, marks) if backfill else None
         window = fetch_window(end_day, mark, backfill, days)
         try:
             if window is not None:  # None = already up to date
                 got = candle_rows(s, kite.daily_candles(s["KITE_INSTRUMENT_TOKEN"], *window), load_ts)
-                rows += got
-                change = find_adjustment(got, old.get(s["ISIN_NUMBER"], {}))
+                change = None if backfill else find_adjustment(got, old.get(s["ISIN_NUMBER"], {}))
                 if change:
                     reloads.append((s, change))
+                    split_rows += got
+                else:
+                    rows += got
         except LoginNeeded:
             raise
         except Exception as e:  # noqa: BLE001 - one stock failing doesn't stop the rest
             failed.append(s["SYMBOL"])
             print(f"  {s['SYMBOL']}: failed ({e})")
         if i % 100 == 0 or i == len(stocks):  # save as we go, so a stop loses little
-            added += save_batch(client, rows)
-            print(f"  {i}/{len(stocks)} stocks done, {added} new rows in the master")
-            rows = []
+            if backfill:
+                added += append_new_only(client, rows, DAILY_MASTER, DAILY_COLUMNS,
+                                         ["TRADE_DATE", "ISIN_NUMBER"])
+                append_new_only(client, rows, DAILY_ADJUSTED, DAILY_COLUMNS,
+                                ["TRADE_DATE", "ISIN_NUMBER"])
+            else:
+                a, f = save_batch(client, rows, split_rows)
+                added, fixed = added + a, fixed + f
+            print(f"  {i}/{len(stocks)} stocks done, {added} new rows, {fixed} corrected rows")
+            rows, split_rows = [], []
 
+    refresh_daily_today(client)   # before the reloads, so a slow run can't leave it stale
+
+    deadline = time.monotonic() + RELOAD_BUDGET_MINUTES * 60
+    done, postponed = 0, 0
     for s, change in reloads:
+        if time.monotonic() > deadline:
+            postponed += 1
+            continue
         try:
             reload_adjusted(client, kite, s, change, end_day, load_ts)
+            done += 1
         except LoginNeeded:
             raise
         except Exception as e:  # noqa: BLE001
             failed.append(s["SYMBOL"])
             print(f"  {s['SYMBOL']}: adjusted reload failed ({e}); will retry next run")
 
-    refresh_daily_today(client)
-    msg = (f"Daily prices: {added} new rows added to the master. "
-           f"Splits/bonuses found: {len(reloads)}. Failed stocks: {len(failed)}.")
+    msg = (f"Daily prices: {added} new rows added to the master, {fixed} rows corrected. "
+           f"Splits/bonuses found: {len(reloads)} ({done} reloaded, {postponed} left for "
+           f"the next run). Failed stocks: {len(failed)}.")
     print(msg)
     return msg
 
@@ -598,15 +701,38 @@ def snapshot_rows(stocks, quotes, trade_date, slot, snap_ts):
     return rows
 
 
-def run_snapshot(slot, symbols=None, kite=None, client=None):
-    if slot not in SLOTS:
+def snapshot_slot(now, requested=None):
+    """The slot a snapshot taken at `now` belongs to (None = before the open).
+    The requested slot is used only if the run is within SLOT_GRACE_MINUTES after it."""
+    t = now.hour * 60 + now.minute
+    if t < MARKET_OPEN[0] * 60 + MARKET_OPEN[1]:
+        return None
+    if t >= MARKET_CLOSE[0] * 60 + MARKET_CLOSE[1]:
+        return CLOSE_SLOT
+    candidates = [requested] if requested else list(SLOTS)
+    for slot in candidates:
+        h, m = map(int, slot.split(":"))
+        if 0 <= t - (h * 60 + m) <= SLOT_GRACE_MINUTES:
+            return slot
+    return f"{now:%H:%M}"
+
+
+def run_snapshot(slot=None, symbols=None, kite=None, client=None, now=None):
+    if slot and slot not in SLOTS:
         raise ValueError(f"Slot must be one of {SLOTS}")
-    snap_ts = now_ist()
+    snap_ts = now or now_ist()
     trade_date = snap_ts.date()
     if not is_trading_day(trade_date):
-        msg = f"Snapshot {slot}: {trade_date} is not an NSE trading day. Nothing saved."
+        msg = f"Snapshot: {trade_date} is not an NSE trading day. Nothing saved."
         print(msg)
         return msg
+    asked, slot = slot, snapshot_slot(snap_ts, slot)
+    if slot is None:
+        msg = "Snapshot: the market has not opened yet. Nothing saved."
+        print(msg)
+        return msg
+    if asked and slot != asked:
+        print(f"Snapshot: asked for {asked} but it is {snap_ts:%H:%M}; saving as {slot}.")
     client = client or bq()
     kite = kite or Kite.from_secrets()
     kite.check()
@@ -627,6 +753,9 @@ def run_snapshot(slot, symbols=None, kite=None, client=None):
           d=trade_date, slot=slot)
     if rows:
         load(client, rows, SNAP_TODAY, SNAP_COLUMNS, "WRITE_APPEND")
+    if slot == CLOSE_SLOT:   # closing quotes: a re-run replaces them
+        query(client, f"DELETE FROM `{SNAP_MASTER}` WHERE TRADE_DATE = @d AND SNAPSHOT_SLOT = @slot",
+              d=trade_date, slot=slot)
     added = append_new_only(client, rows, SNAP_MASTER, SNAP_COLUMNS,
                             ["TRADE_DATE", "SNAPSHOT_SLOT", "ISIN_NUMBER"])
     msg = (f"Snapshot {slot} on {trade_date}: {len(rows)} of {len(stocks)} stocks quoted, "
@@ -661,7 +790,7 @@ def make_app():
     @app.route("/snapshot", methods=["GET", "POST"])
     def snapshot():
         try:
-            return run_snapshot(request.args.get("slot", ""), symbols_arg()), 200
+            return run_snapshot(request.args.get("slot") or None, symbols_arg()), 200
         except Exception as e:  # noqa: BLE001
             print(f"ERROR: {e}")
             return f"Snapshot failed: {e}", 500
@@ -679,7 +808,7 @@ def main(argv=None):
     d.add_argument("--days", type=int, default=NORMAL_WINDOW_DAYS,
                    help="how many days back to re-check (0 = only the last day)")
     s = sub.add_parser("snapshot", help="intraday snapshot")
-    s.add_argument("--slot", required=True, choices=SLOTS)
+    s.add_argument("--slot", choices=SLOTS, help="default: decided by the clock")
     s.add_argument("--symbols")
     a = p.parse_args(argv)
     syms = [x.strip().upper() for x in a.symbols.split(",")] if a.symbols else None
