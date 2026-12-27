@@ -51,6 +51,14 @@ bonuses, not dividends)
   The today table is rebuilt BEFORE the reloads, so a slow run never leaves it
   stale.
 
+CATCH-UP AFTER MISSED LOGINS (/catchup, scheduled every evening, weekends too)
+  Looks at the last 30 days for trading days the master is missing (fewer
+  than 95% of the stock list). If there are none, it stops at once (no Kite
+  call). If there are, and today's Kite login is valid, it runs the normal
+  daily job with a window reaching back to the first missing day, so those
+  days are added and the rest are re-checked. With no valid login it just
+  says so; the next evening's run tries again. Safe to repeat.
+
 HOLIDAYS
   Nothing runs on weekends or on NSE trading holidays (nse_holidays.csv, from
   NSE's yearly holiday circular; add the next year when NSE publishes it).
@@ -94,7 +102,9 @@ CLOSE_SLOT = "CLOSE"
 SLOT_GRACE_MINUTES = 10       # a run this soon after a slot time counts as that slot
 MARKET_OPEN, MARKET_CLOSE = (9, 15), (15, 30)
 RELOAD_BUDGET_MINUTES = 20    # split reloads stop after this; the rest go next run
-STAGING_EXPIRY_HOURS = 24     # a staging table left by a killed run deletes itself
+STAGING_EXPIRY_HOURS = 24
+CATCHUP_LOOKBACK_DAYS = 30    # catch-up looks this far back for missing trading days
+CATCHUP_MIN_COVERAGE = 0.95   # a day with fewer stocks than this share counts as missing     # a staging table left by a killed run deletes itself
 MAX_DAYS_PER_CALL = 1999      # Kite: at most 2000 days of daily candles per call
 HIST_PAUSE = 0.35             # Kite: 3 historical calls a second
 QUOTE_PAUSE = 1.1             # Kite: 1 quote call a second
@@ -212,6 +222,24 @@ def last_complete_day(now=None):
     """Today if the market day is over (after 4 PM IST), else yesterday."""
     now = now or now_ist()
     return now.date() if now.hour >= 16 else now.date() - timedelta(days=1)
+
+
+def last_trading_day(day, holidays=None):
+    """`day` itself if it is a trading day, else the trading day before it."""
+    holidays = load_holidays() if holidays is None else holidays
+    while not is_trading_day(day, holidays):
+        day -= timedelta(days=1)
+    return day
+
+
+def trading_days(start, end, holidays=None):
+    holidays = load_holidays() if holidays is None else holidays
+    out, day = [], start
+    while day <= end:
+        if is_trading_day(day, holidays):
+            out.append(day)
+        day += timedelta(days=1)
+    return out
 
 
 def date_chunks(start, end, size=MAX_DAYS_PER_CALL):
@@ -643,6 +671,41 @@ def run_daily(end_day=None, symbols=None, backfill=False, kite=None, client=None
     return msg
 
 
+def missing_days(counts, days, stock_count, coverage=CATCHUP_MIN_COVERAGE):
+    """Trading days with fewer stocks than `coverage` of the stock list."""
+    return [d for d in days if counts.get(d, 0) < stock_count * coverage]
+
+
+def run_daily_catchup(kite=None, client=None, now=None):
+    """Fill trading days missed in the last 30 days (e.g. no Kite login that day).
+    Cheap when nothing is missing: one small query, no Kite call."""
+    now = now or now_ist()
+    end_day = last_trading_day(last_complete_day(now))
+    days = trading_days(end_day - timedelta(days=CATCHUP_LOOKBACK_DAYS), end_day)
+    client = client or bq()
+    ensure_tables(client)
+    stocks = load_stocks(client)
+    counts = {r["TRADE_DATE"]: r["N"] for r in query(
+        client, f"SELECT TRADE_DATE, COUNT(*) AS N FROM `{DAILY_MASTER}` "
+                f"WHERE TRADE_DATE >= @d GROUP BY TRADE_DATE", d=days[0])}
+    missing = missing_days(counts, days, len(stocks))
+    if not missing:
+        msg = f"Daily catch-up: nothing missing in the last {CATCHUP_LOOKBACK_DAYS} days."
+        print(msg)
+        return msg
+    gaps = ", ".join(f"{d:%d %b}" for d in missing)
+    try:
+        kite = kite or Kite.from_secrets()
+        kite.check()
+    except LoginNeeded:
+        msg = f"Daily catch-up: missing {gaps}, waiting for today's Kite login."
+        print(msg)
+        return msg
+    window = max(NORMAL_WINDOW_DAYS, (end_day - missing[0]).days)
+    print(f"Daily catch-up: missing {gaps}; re-running up to {end_day} with {window} days.")
+    return f"Catch-up for {gaps}. " + run_daily(end_day, kite=kite, client=client, days=window)
+
+
 def refresh_daily_today(client):
     """Today table = the master's latest trading day, rebuilt from the master."""
     cols = ", ".join(n for n, _, _ in DAILY_COLUMNS)
@@ -787,6 +850,14 @@ def make_app():
             print(f"ERROR: {e}")
             return f"Daily prices failed: {e}", 500
 
+    @app.route("/catchup", methods=["GET", "POST"])
+    def catchup():
+        try:
+            return run_daily_catchup(), 200
+        except Exception as e:  # noqa: BLE001
+            print(f"ERROR: {e}")
+            return f"Daily catch-up failed: {e}", 500
+
     @app.route("/snapshot", methods=["GET", "POST"])
     def snapshot():
         try:
@@ -807,6 +878,7 @@ def main(argv=None):
     d.add_argument("--backfill", action="store_true", help="fill history from 2020-01-01")
     d.add_argument("--days", type=int, default=NORMAL_WINDOW_DAYS,
                    help="how many days back to re-check (0 = only the last day)")
+    sub.add_parser("catchup", help="fill trading days missed in the last 30 days")
     s = sub.add_parser("snapshot", help="intraday snapshot")
     s.add_argument("--slot", choices=SLOTS, help="default: decided by the clock")
     s.add_argument("--symbols")
@@ -814,6 +886,8 @@ def main(argv=None):
     syms = [x.strip().upper() for x in a.symbols.split(",")] if a.symbols else None
     if a.cmd == "daily":
         run_daily(date.fromisoformat(a.date) if a.date else None, syms, a.backfill, days=a.days)
+    elif a.cmd == "catchup":
+        run_daily_catchup()
     else:
         run_snapshot(a.slot, syms)
 
