@@ -110,3 +110,37 @@ def test_backfill_stops_if_kite_has_no_history():
 def test_bucket_view_counts_from_915():
     sql = it.bucket_view_sql(it.VIEW_5MIN, 5)
     assert "TIME '09:15:00'" in sql and "* 5 MINUTE" in sql and it.VIEW_ALL in sql
+
+
+def test_catchup_fetches_only_missing_stock_days():
+    a = {**STOCK, "ISIN_NUMBER": "A", "KITE_INSTRUMENT_TOKEN": 1}
+    b = {**STOCK, "ISIN_NUMBER": "B", "KITE_INSTRUMENT_TOKEN": 2}
+    days = it.md.trading_days(date(2026, 11, 27), date(2026, 12, 26))
+    have = [{"TRADE_DATE": d, "ISIN_NUMBER": x} for d in days if d <= date(2026, 12, 17) for x in "AB"]
+    have.append({"TRADE_DATE": date(2026, 12, 18), "ISIN_NUMBER": "A"})   # B missed 18 Dec
+
+    def q(client, sql, **kw):
+        return [{"D": None}] if "MIN(TRADE_DATE)" in sql else have
+
+    kite = mock.MagicMock()
+    kite.minute_candles.return_value = [["2026-12-18T09:15:00+0530", 1, 1, 1, 1, 1],
+                                        ["2026-12-21T09:15:00+0530", 1, 1, 1, 1, 1]]
+    with mock.patch.object(it.md, "query", side_effect=q), mock.patch.object(it, "ensure_tables"), \
+         mock.patch.object(it.md, "load_stocks", return_value=[a, b]), \
+         mock.patch.object(it, "append_master", return_value=3) as ap:
+        msg = it.run_catchup(kite=kite, client=mock.MagicMock(), now=datetime(2026, 12, 27, 19, 45))
+    assert "18 Dec, 21 Dec, 22 Dec, 23 Dec, 24 Dec" in msg
+    spans = {c[0][0]: (c[0][1].date(), c[0][2].date()) for c in kite.minute_candles.call_args_list}
+    assert spans == {1: (date(2026, 12, 21), date(2026, 12, 24)), 2: (date(2026, 12, 18), date(2026, 12, 24))}
+    saved = ap.call_args[0][1]
+    assert sorted((r["ISIN_NUMBER"], r["TRADE_DATE"].day) for r in saved) == [("A", 21), ("B", 18), ("B", 21)]
+
+
+def test_catchup_skips_market_hours_and_waits_for_login():
+    assert "market hours" in it.run_catchup(client=mock.MagicMock(), now=datetime(2026, 12, 28, 11, 0))
+    kite = mock.MagicMock()
+    kite.check.side_effect = it.md.LoginNeeded("no")
+    with mock.patch.object(it.md, "query", side_effect=lambda c, sql, **k: [{"D": None}] if "MIN(" in sql else []), \
+         mock.patch.object(it, "ensure_tables"), mock.patch.object(it.md, "load_stocks", return_value=[STOCK]):
+        msg = it.run_catchup(kite=kite, client=mock.MagicMock(), now=datetime(2026, 12, 27, 19, 45))
+    assert "waiting for today's Kite login" in msg

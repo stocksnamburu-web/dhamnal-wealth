@@ -41,6 +41,15 @@ BACKFILL (one-off, Cloud Run job): python intraday.py backfill --days 365
   in 60-day chunks per stock (Kite's limit). Safe to run again: stocks already
   filled are skipped, and rows already stored are never added twice.
 
+CATCH-UP AFTER MISSED LOGINS (/catchup, scheduled every evening, weekends too)
+  Looks at the last 30 days of the master for trading days with fewer than
+  95% of the stock list (days still in the today table are left to the
+  morning move). If none, it stops at once (no Kite call). Otherwise, with a
+  valid Kite login, it fetches only the missing stock-days, one call per
+  stock, and adds them (no duplicates). It refuses to run in market hours,
+  so it never slows the live pulls. With no valid login it just says so; the
+  next evening's run tries again. Safe to repeat.
+
 Test mode: python intraday.py pull --symbols TCS,RELIANCE,INFY
 """
 
@@ -376,6 +385,68 @@ def stored_ranges(client, since):
                 f"FROM `{MIN_MASTER}` WHERE TRADE_DATE >= @d GROUP BY ISIN_NUMBER", d=since)}
 
 
+def run_catchup(kite=None, client=None, now=None):
+    """Fill the stock-days missed in the last 30 days (e.g. no Kite login)."""
+    now = now or md.now_ist()
+    if in_market_hours(now):
+        msg = "1-minute catch-up: not during market hours (09:00 to 16:30). Nothing to do."
+        print(msg)
+        return msg
+    client = client or md.bq()
+    ensure_tables(client)
+    end = now.date() - timedelta(days=1)
+    waiting = md.query(client, f"SELECT MIN(TRADE_DATE) AS D FROM `{MIN_TODAY}`")
+    if waiting and waiting[0]["D"]:   # days still in the today table are moved by the morning job
+        end = min(end, waiting[0]["D"] - timedelta(days=1))
+    days = md.trading_days(now.date() - timedelta(days=md.CATCHUP_LOOKBACK_DAYS), end)
+    if not days:
+        return "1-minute catch-up: no past trading days to check."
+    stocks = md.load_stocks(client)
+    have = {}
+    for r in md.query(client, f"SELECT DISTINCT TRADE_DATE, ISIN_NUMBER FROM `{MIN_MASTER}` "
+                              f"WHERE TRADE_DATE BETWEEN @a AND @b", a=days[0], b=days[-1]):
+        have.setdefault(r["TRADE_DATE"], set()).add(r["ISIN_NUMBER"])
+    gap_days = md.missing_days({d: len(v) for d, v in have.items()}, days, len(stocks))
+    if not gap_days:
+        msg = f"1-minute catch-up: nothing missing in the last {md.CATCHUP_LOOKBACK_DAYS} days."
+        print(msg)
+        return msg
+    gaps = ", ".join(f"{d:%d %b}" for d in gap_days)
+    try:
+        kite = kite or PacedKite.from_secrets()
+        kite.check()
+    except md.LoginNeeded:
+        msg = f"1-minute catch-up: missing {gaps}, waiting for today's Kite login."
+        print(msg)
+        return msg
+    print(f"1-minute catch-up: missing {gaps} for {len(stocks)} stocks")
+    load_ts, rows, failed, added, fetched = now, [], [], 0, 0
+    for i, s in enumerate(stocks, 1):
+        listed = s.get("DATE_OF_LISTING")
+        need = {d for d in gap_days if s["ISIN_NUMBER"] not in have.get(d, set())
+                and not (listed and d < listed)}
+        try:
+            if need:
+                got = minute_rows(s, kite.minute_candles(
+                    s["KITE_INSTRUMENT_TOKEN"], datetime.combine(min(need), dtime(0, 0)),
+                    datetime.combine(max(need), dtime(23, 59, 59))), load_ts)
+                rows += [r for r in got if r["TRADE_DATE"] in need]
+                fetched += 1
+        except md.LoginNeeded:
+            raise
+        except Exception as e:  # noqa: BLE001
+            failed.append(s["SYMBOL"])
+            print(f"  {s['SYMBOL']}: failed ({e})")
+        if len(rows) >= SAVE_EVERY_ROWS or (i == len(stocks) and rows):
+            added += append_master(client, rows, gap_days[0])
+            print(f"  {i}/{len(stocks)} stocks checked, {added} candles added")
+            rows = []
+    msg = (f"1-minute catch-up for {gaps}: {fetched} stocks fetched, {added} candles added. "
+           f"Failed stocks: {len(failed)}.")
+    print(msg)
+    return msg
+
+
 def run_backfill(days, symbols=None, kite=None, client=None, now=None):
     now = now or md.now_ist()
     if in_market_hours(now):
@@ -444,6 +515,14 @@ def make_app():
             print(f"ERROR: {e}")
             return f"1-minute pull failed: {e}", 500
 
+    @app.route("/catchup", methods=["GET", "POST"])
+    def catchup():
+        try:
+            return run_catchup(), 200
+        except Exception as e:  # noqa: BLE001
+            print(f"ERROR: {e}")
+            return f"1-minute catch-up failed: {e}", 500
+
     @app.route("/move", methods=["GET", "POST"])
     def move():
         try:
@@ -460,7 +539,8 @@ def main(argv=None):
     p = argparse.ArgumentParser(description="Kite 1-minute candles")
     sub = p.add_subparsers(dest="cmd", required=True)
     for name, helptext in (("pull", "pull today's candles into the today table"),
-                           ("move", "next morning: check past days and move them to the master")):
+                           ("move", "next morning: check past days and move them to the master"),
+                           ("catchup", "fill stock-days missed in the last 30 days")):
         sub.add_parser(name, help=helptext).add_argument("--symbols")
     b = sub.add_parser("backfill", help="fill the master for past days")
     b.add_argument("--days", type=int, default=RETENTION_DAYS, help="how many calendar days back (max 365)")
@@ -469,6 +549,8 @@ def main(argv=None):
     syms = [x.strip().upper() for x in a.symbols.split(",")] if a.symbols else None
     if a.cmd == "pull":
         run_pull(syms)
+    elif a.cmd == "catchup":
+        run_catchup()
     elif a.cmd == "move":
         _, ok = run_move(syms)
         sys.exit(0 if ok else 1)

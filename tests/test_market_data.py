@@ -208,3 +208,39 @@ def test_late_snapshot_saves_as_close_and_replaces_it():
     assert "Snapshot CLOSE" in msg
     assert ap.call_args[0][1][0]["SNAPSHOT_SLOT"] == "CLOSE"
     assert any("DELETE FROM `" + md.SNAP_MASTER in c[0][1] for c in q.call_args_list)
+
+
+def test_trading_days_and_last_trading_day():
+    hol = md.load_holidays()
+    assert md.trading_days(date(2026, 12, 18), date(2026, 12, 27), hol) == [
+        date(2026, 12, 18), date(2026, 12, 21), date(2026, 12, 22), date(2026, 12, 23), date(2026, 12, 24)]
+    assert md.last_trading_day(date(2026, 12, 27), hol) == date(2026, 12, 24)   # Sunday -> Thu (25th holiday)
+
+
+def test_daily_catchup_finds_missed_days_and_reaches_back():
+    stocks = [STOCK] * 100
+    counts = [{"TRADE_DATE": d, "N": 100} for d in md.trading_days(date(2026, 11, 24), date(2026, 12, 18))]
+    kite = mock.MagicMock()
+    with mock.patch.object(md, "load_stocks", return_value=stocks), mock.patch.object(md, "ensure_tables"), \
+         mock.patch.object(md, "query", return_value=counts), \
+         mock.patch.object(md, "run_daily", return_value="done") as rd:
+        msg = md.run_daily_catchup(kite=kite, client=mock.MagicMock(), now=datetime(2026, 12, 27, 19, 0))
+    assert "21 Dec, 22 Dec, 23 Dec, 24 Dec" in msg
+    end, = rd.call_args[0][:1]
+    assert end == date(2026, 12, 24) and rd.call_args[1]["days"] == 10
+
+
+def test_daily_catchup_needs_no_kite_when_complete_and_waits_for_login():
+    stocks = [STOCK] * 100
+    full = [{"TRADE_DATE": d, "N": 99} for d in md.trading_days(date(2026, 11, 24), date(2026, 12, 24))]
+    with mock.patch.object(md, "load_stocks", return_value=stocks), mock.patch.object(md, "ensure_tables"), \
+         mock.patch.object(md, "query", return_value=full), \
+         mock.patch.object(md.Kite, "from_secrets") as fs:
+        assert "nothing missing" in md.run_daily_catchup(client=mock.MagicMock(), now=datetime(2026, 12, 27, 19, 0))
+    assert not fs.called
+    kite = mock.MagicMock()
+    kite.check.side_effect = md.LoginNeeded("no")
+    with mock.patch.object(md, "load_stocks", return_value=stocks), mock.patch.object(md, "ensure_tables"), \
+         mock.patch.object(md, "query", return_value=full[:-3]), mock.patch.object(md, "run_daily") as rd:
+        msg = md.run_daily_catchup(kite=kite, client=mock.MagicMock(), now=datetime(2026, 12, 27, 19, 0))
+    assert "waiting for today's Kite login" in msg and not rd.called
